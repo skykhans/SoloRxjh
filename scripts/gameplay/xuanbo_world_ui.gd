@@ -17,6 +17,7 @@ signal enhance_requested(slot: String)
 signal socket_gem_requested(slot: String, stone_id: String)
 signal return_to_town_requested
 signal advance_rank_requested
+signal advance_rank_2_requested(route: String)
 signal warehouse_deposit_silver_requested(amount: int)
 signal warehouse_withdraw_silver_requested(amount: int)
 signal warehouse_deposit_item_requested(inventory_index: int)
@@ -54,6 +55,7 @@ var _target_bar: ProgressBar
 var _quest_tracker_label: Label
 var _skill_slot_label: Button
 var _skill_2_slot_label: Button
+var _skill_3_slot_label: Button
 var _potion_hp_label: Button
 var _potion_mp_label: Button
 var _toast_label: Label
@@ -116,10 +118,11 @@ func update_hud(
 	zone_text: String,
 	skill_cd: float,
 	target_info: Dictionary,
-	skill_2_cd: float = 0.0
+	skill_2_cd: float = 0.0,
+	skill_3_cd: float = 0.0
 ) -> void:
 	var eff := pc.effective_stats()
-	var rank_tag := "一转·" if pc.rank >= 1 else ""
+	var rank_tag := "一转·" if pc.rank == 1 else ("正派二转·" if pc.route == "lawful" else ("邪派二转·" if pc.route == "evil" else ""))
 	_player_name_label.text = "%s · %s%s Lv.%d" % [
 		pc.identity.get("name", "剑客"),
 		rank_tag,
@@ -174,6 +177,12 @@ func update_hud(
 		_skill_2_slot_label.text = "R %s (%.1fs)" % [pc.skill_2.get("name", "二式"), skill_2_cd]
 	else:
 		_skill_2_slot_label.text = "R %s" % pc.skill_2.get("name", "二式")
+	if pc.skill_3.is_empty():
+		_skill_3_slot_label.text = "G 未解锁(二转)"
+	elif skill_3_cd > 0.05:
+		_skill_3_slot_label.text = "G %s (%.1fs)" % [pc.skill_3.get("name", "三式"), skill_3_cd]
+	else:
+		_skill_3_slot_label.text = "G %s" % pc.skill_3.get("name", "三式")
 
 	if target_info.is_empty():
 		_target_panel.visible = false
@@ -357,10 +366,12 @@ func _build_hud() -> void:
 	_potion_mp_label = _make_button("2 人参(5)", func(): hotbar_action_requested.emit("mp_potion"))
 	_skill_slot_label = _make_button("Q 清风剑法", func(): hotbar_action_requested.emit("skill_1"))
 	_skill_2_slot_label = _make_button("R 未解锁", func(): hotbar_action_requested.emit("skill_2"))
+	_skill_3_slot_label = _make_button("G 未解锁", func(): hotbar_action_requested.emit("skill_3"))
 	hotbar_row.add_child(_potion_hp_label)
 	hotbar_row.add_child(_potion_mp_label)
 	hotbar_row.add_child(_skill_slot_label)
 	hotbar_row.add_child(_skill_2_slot_label)
+	hotbar_row.add_child(_skill_3_slot_label)
 	hotbar_row.add_child(_make_button("J 普攻", func(): hotbar_action_requested.emit("normal_attack")))
 	hotbar_row.add_child(_make_button("F 交互", func(): hotbar_action_requested.emit("interact")))
 	hotbar_row.add_child(_make_button("Space 闪避", func(): hotbar_action_requested.emit("dodge")))
@@ -527,6 +538,20 @@ func _render_skills_panel(pc: PlayableCharacter) -> void:
 			15,
 			COLOR_ACCENT
 		))
+	if not pc.skill_3.is_empty():
+		var s3_dmg := roundi(float(eff["attack"]) * float(pc.skill_3.get("damage_multiplier", 3.1)))
+		_panel_body.add_child(_make_label(
+			"\n二转绝学（快捷键 G）：\n  %s（%s群攻）\n  消耗内力：%d  |  冷却：%.1f 秒\n  施展距离：%.1f 米  |  预计威力：约 %d 点伤害" % [
+				pc.skill_3.get("name", "太极剑气·正"),
+				"正派护体+" if pc.route == "lawful" else "邪派爆发",
+				int(pc.skill_3.get("mp_cost", 30)),
+				float(pc.skill_3.get("cooldown", 7.0)),
+				float(pc.skill_3.get("range", 4.5)),
+				s3_dmg,
+			],
+			15,
+			COLOR_XP
+		))
 
 
 func _render_quests_panel(pc: PlayableCharacter) -> void:
@@ -619,7 +644,26 @@ func _render_npc_quest_panel(pc: PlayableCharacter) -> void:
 			adv_btn.disabled = pc.level < 2
 			_panel_body.add_child(adv_btn)
 		else:
-			_panel_body.add_child(_make_label("曹彬：「少侠已成一转剑侠，剑气贯长虹！演武林深处山狼头领频出，可接取循环悬赏。」", 15, COLOR_MUTED))
+			if pc.rank == 1:
+				var can_adv2: bool = pc.level >= 3 and str(pc.qianzhu_quest.get("status", "")) == "rewarded"
+				_panel_body.add_child(_make_label(
+					"曹彬：「少侠已成一转剑侠！若达 Lv.3 且完成千竹岭 [千竹清剿]，可择正邪路线完成二转晋级。」",
+					14,
+					COLOR_ACCENT if can_adv2 else COLOR_MUTED
+				))
+				var route_row := HBoxContainer.new()
+				route_row.add_theme_constant_override("separation", 8)
+				_panel_body.add_child(route_row)
+				var lawful_btn := _make_button("加入正派·二转", func(): advance_rank_2_requested.emit("lawful"))
+				lawful_btn.name = "AdvanceLawfulButton"
+				lawful_btn.disabled = not can_adv2
+				route_row.add_child(lawful_btn)
+				var evil_btn := _make_button("加入邪派·二转", func(): advance_rank_2_requested.emit("evil"))
+				evil_btn.name = "AdvanceEvilButton"
+				evil_btn.disabled = not can_adv2
+				route_row.add_child(evil_btn)
+			else:
+				_panel_body.add_child(_make_label("曹彬：「二转武学已大成，正邪之路皆凭本心！」", 15, COLOR_ACCENT))
 			var b_status: String = str(pc.bounty_quest.get("status", "not_started"))
 			if b_status == "not_started":
 				var b_btn := _make_button("接取悬赏：击败山狼头领（奖励强化石）", func(): bounty_accept_requested.emit())

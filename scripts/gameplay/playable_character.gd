@@ -156,6 +156,7 @@ var identity: Dictionary = {}
 var class_name_cn: String = "剑客"
 var level: int = 1
 var rank: int = 0
+var route: String = "unselected"
 var xp: int = 0
 var xp_to_next: int = 100
 var qigong_points: int = 0
@@ -191,6 +192,7 @@ var skill: Dictionary = {
 	"range": 3.2,
 }
 var skill_2: Dictionary = {}
+var skill_3: Dictionary = {}
 var quest: Dictionary = {}
 var bounty_quest: Dictionary = {}
 var qianzhu_quest: Dictionary = {}
@@ -331,7 +333,9 @@ static func from_profile_record(record: Variant) -> Dictionary:
 	pc.identity = checked["identity"].duplicate(true)
 	pc.class_name_cn = str(state.get("class_name_cn", "剑客"))
 	pc.level = maxi(1, int(state.get("level", 1)))
-	pc.rank = clampi(int(state.get("rank", 0)), 0, 1)
+	pc.rank = clampi(int(state.get("rank", 0)), 0, 2)
+	var saved_route: String = str(state.get("route", "unselected"))
+	pc.route = saved_route if saved_route in ["unselected", "lawful", "evil"] else "unselected"
 	pc.xp = maxi(0, int(state.get("xp", 0)))
 	pc.xp_to_next = maxi(100, int(state.get("xp_to_next", 100)))
 	pc.qigong_points = maxi(0, int(state.get("qigong_points", 0)))
@@ -401,6 +405,9 @@ static func from_profile_record(record: Variant) -> Dictionary:
 	var saved_skill_2: Variant = state.get("skill_2", {})
 	if saved_skill_2 is Dictionary:
 		pc.skill_2 = saved_skill_2.duplicate(true)
+	var saved_skill_3: Variant = state.get("skill_3", {})
+	if saved_skill_3 is Dictionary:
+		pc.skill_3 = saved_skill_3.duplicate(true)
 	var saved_quest: Variant = state.get("quest", {})
 	if saved_quest is Dictionary and not saved_quest.is_empty():
 		pc.quest = saved_quest.duplicate(true)
@@ -443,6 +450,7 @@ func to_profile_record() -> Dictionary:
 			"class_name_cn": class_name_cn,
 			"level": level,
 			"rank": rank,
+			"route": route,
 			"xp": xp,
 			"xp_to_next": xp_to_next,
 			"qigong_points": qigong_points,
@@ -460,6 +468,7 @@ func to_profile_record() -> Dictionary:
 			"warehouse_items": warehouse_items.duplicate(true),
 			"skill": skill.duplicate(true),
 			"skill_2": skill_2.duplicate(true),
+			"skill_3": skill_3.duplicate(true),
 			"quest": quest.duplicate(true),
 			"bounty_quest": bounty_quest.duplicate(true),
 			"qianzhu_quest": qianzhu_quest.duplicate(true),
@@ -913,3 +922,49 @@ func socket_gem(slot: String, stone_id: String) -> Dictionary:
 		"stone_name": str(ITEM_CATALOG[stone_id]["name"]),
 		"count": sockets.size(),
 	}
+
+
+func advance_rank_2(chosen_route: String) -> Dictionary:
+	if rank >= 2:
+		return {"ok": false, "error": "已完成二转晋级。"}
+	if rank < 1:
+		return {"ok": false, "error": "需先完成一转晋级。"}
+	if not chosen_route in ["lawful", "evil"]:
+		return {"ok": false, "error": "请选择正派（lawful）或邪派（evil）路线。"}
+	if level < 3 or qianzhu_quest.get("status") != "rewarded":
+		return {"ok": false, "error": "二转条件：达到 Lv.3 且完成 [千竹清剿] 任务。"}
+	rank = 2
+	route = chosen_route
+	qigong_points += 2
+	if chosen_route == "lawful":
+		base_stats["max_hp"] = int(base_stats["max_hp"]) + 30
+		base_stats["attack"] = int(base_stats["attack"]) + 6
+		base_stats["defense"] = int(base_stats["defense"]) + 6
+		skill_3 = {
+			"id": "adv02_lawful_sword",
+			"name": "太极剑气·正",
+			"mp_cost": 30,
+			"cooldown": 7.0,
+			"damage_multiplier": 3.1,
+			"range": 4.5,
+			"aoe_radius": 3.6,
+			"heal_hp": 40,
+		}
+	else:
+		base_stats["max_hp"] = int(base_stats["max_hp"]) + 20
+		base_stats["attack"] = int(base_stats["attack"]) + 10
+		base_stats["defense"] = int(base_stats["defense"]) + 3
+		skill_3 = {
+			"id": "adv02_evil_sword",
+			"name": "狂魔血斩·邪",
+			"mp_cost": 30,
+			"cooldown": 7.0,
+			"damage_multiplier": 3.55,
+			"range": 4.5,
+			"aoe_radius": 3.6,
+			"heal_hp": 0,
+		}
+	var eff := effective_stats()
+	hp = eff["max_hp"]
+	mp = eff["max_mp"]
+	return {"ok": true, "route": route, "skill_name": skill_3["name"]}

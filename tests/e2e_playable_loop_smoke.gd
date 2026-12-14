@@ -294,6 +294,21 @@ func _run() -> void:
 	world.call("_on_qianzhu_turn_in")
 	if not _require(pc.qianzhu_quest["status"] == "rewarded", "Qianzhu quest turn-in failed."):
 		return
+	world.call("_on_advance_rank_2", "lawful")
+	if not _require(
+		pc.rank == 2 and pc.route == "lawful" and pc.skill_3.get("id") == "adv02_lawful_sword",
+		"Rank 2 lawful advancement failed."
+	):
+		return
+	var qz_m3_body: CharacterBody3D = qz_monsters[3]["body"]
+	player.global_position = qz_m3_body.global_position + Vector3(0.0, 0.0, 2.0)
+	var qz_m3_hp_before := int(qz_monsters[3]["hp"])
+	world.call("_perform_skill_3")
+	if not _require(
+		int(qz_monsters[3]["hp"]) < qz_m3_hp_before and world.get("_skill_3_cd") > 0.0,
+		"Skill_3 did not damage target or start cooldown."
+	):
+		return
 
 	# 7. Save, exit to archive menu, and reload from disk in a fresh repository
 	var save_res: Dictionary = world.call("_save_progress", true)
@@ -327,6 +342,9 @@ func _run() -> void:
 			and reloaded_ps["warehouse_silver"] == 50
 			and reloaded_ps["warehouse_items"].size() == 1
 			and reloaded_ps["location"]["map_id"] == "qianzhu_ridge"
+			and reloaded_ps["rank"] == 2
+			and reloaded_ps["route"] == "lawful"
+			and reloaded_ps["skill_3"]["id"] == "adv02_lawful_sword"
 			and reloaded_ps["qianzhu_quest"]["status"] == "rewarded"
 			and reloaded_ps["quest"]["status"] == "rewarded"
 			and reloaded_ps["qigong"]["changhong"] == 1,

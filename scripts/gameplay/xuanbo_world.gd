@@ -49,6 +49,7 @@ var _has_move_destination: bool = false
 var _attack_cd: float = 0.0
 var _skill_cd: float = 0.0
 var _skill_2_cd: float = 0.0
+var _skill_3_cd: float = 0.0
 var _action_anim_timer: float = 0.0
 var _dodge_timer: float = 0.0
 var _dodge_dir: Vector3 = Vector3.ZERO
@@ -126,6 +127,7 @@ func _physics_process(delta: float) -> void:
 	_attack_cd = maxf(0.0, _attack_cd - delta)
 	_skill_cd = maxf(0.0, _skill_cd - delta)
 	_skill_2_cd = maxf(0.0, _skill_2_cd - delta)
+	_skill_3_cd = maxf(0.0, _skill_3_cd - delta)
 	_action_anim_timer = maxf(0.0, _action_anim_timer - delta)
 
 	if Input.is_action_just_pressed("dodge") and not _ui.is_panel_open():
@@ -217,6 +219,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("skill_2"):
 		_perform_skill_2()
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("skill_3"):
+		_perform_skill_3()
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("interact") or event.is_action_pressed("pickup"):
@@ -433,6 +439,42 @@ func _perform_skill_2() -> void:
 	for idx: int in range(_monsters.size()):
 		if _monsters[idx]["hp"] > 0 and _monsters[idx]["body"].global_position.distance_to(center) <= aoe_radius:
 			_apply_damage_to_monster(idx, dmg, true, str(_pc.skill_2.get("name", "长虹贯日·二式")))
+
+
+func _perform_skill_3() -> void:
+	if _pc.skill_3.is_empty():
+		_ui.show_toast("尚未习得三式绝学，请先完成二转晋级。")
+		return
+	if _skill_3_cd > 0.0:
+		_ui.show_toast("二转绝学冷却中（剩余 %.1f 秒）。" % _skill_3_cd)
+		return
+	var mp_cost := int(_pc.skill_3.get("mp_cost", 30))
+	if _pc.mp < mp_cost:
+		_ui.show_toast("内力不足（需要 %d 点）。" % mp_cost)
+		return
+	var skill_range := float(_pc.skill_3.get("range", 4.5))
+	var target_idx := _resolve_attack_target(skill_range)
+	if target_idx == -1:
+		_ui.show_toast("施展距离内没有目标野怪。")
+		return
+	_pc.mp -= mp_cost
+	_skill_3_cd = float(_pc.skill_3.get("cooldown", 7.0))
+	_attack_cd = maxf(_attack_cd, 0.55)
+	_action_anim_timer = 0.6
+	_play_sfx("windup")
+	_play_action_animation(&"Skill", &"Attack")
+	var center: Vector3 = _monsters[target_idx]["body"].global_position
+	_spawn_sword_aura(center)
+	var eff := _pc.effective_stats()
+	var heal_amt := int(_pc.skill_3.get("heal_hp", 0))
+	if heal_amt > 0:
+		_pc.hp = mini(eff["max_hp"], _pc.hp + heal_amt)
+		_play_sfx("heal")
+	var dmg := roundi(float(eff["attack"]) * float(_pc.skill_3.get("damage_multiplier", 3.1)))
+	var aoe_radius := float(_pc.skill_3.get("aoe_radius", 3.6))
+	for idx: int in range(_monsters.size()):
+		if _monsters[idx]["hp"] > 0 and _monsters[idx]["body"].global_position.distance_to(center) <= aoe_radius:
+			_apply_damage_to_monster(idx, dmg, true, str(_pc.skill_3.get("name", "二转绝学")), true)
 
 
 func _resolve_attack_target(max_range: float) -> int:
@@ -764,6 +806,18 @@ func _on_advance_rank() -> void:
 		_ui.show_toast(res.get("error", "晋级失败"))
 
 
+func _on_advance_rank_2(chosen_route: String) -> void:
+	var res := _pc.advance_rank_2(chosen_route)
+	if res.get("ok", false):
+		_play_sfx("level_up")
+		var route_cn := "正派" if chosen_route == "lawful" else "邪派"
+		_ui.show_toast("二转晋级成功！加入%s并习得 [%s]！" % [route_cn, res["skill_name"]], 3.8)
+		_ui.add_log("完成二转晋级（%s），解锁绝学 [%s]。" % [route_cn, res["skill_name"]])
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "二转晋级失败"))
+
+
 func _on_warehouse_deposit_silver(amount: int) -> void:
 	var res := _pc.deposit_silver(amount)
 	if res.get("ok", false):
@@ -810,6 +864,8 @@ func _on_hotbar_action(action_id: String) -> void:
 			_perform_active_skill()
 		"skill_2":
 			_perform_skill_2()
+		"skill_3":
+			_perform_skill_3()
 		"normal_attack":
 			_perform_normal_attack()
 		"interact":
@@ -962,7 +1018,7 @@ func _refresh_hud() -> void:
 		var m := _monsters[_selected_monster_index]
 		if m["hp"] > 0:
 			target_info = {"name": m["name"], "hp": m["hp"], "max_hp": m["max_hp"]}
-	_ui.update_hud(_pc, zone_text, _skill_cd, target_info, _skill_2_cd)
+	_ui.update_hud(_pc, zone_text, _skill_cd, target_info, _skill_2_cd, _skill_3_cd)
 
 
 func _begin_dodge() -> void:
@@ -1141,6 +1197,7 @@ func _build_ui() -> void:
 	_ui.socket_gem_requested.connect(_on_socket_gem)
 	_ui.return_to_town_requested.connect(_return_to_town)
 	_ui.advance_rank_requested.connect(_on_advance_rank)
+	_ui.advance_rank_2_requested.connect(_on_advance_rank_2)
 	_ui.warehouse_deposit_silver_requested.connect(_on_warehouse_deposit_silver)
 	_ui.warehouse_withdraw_silver_requested.connect(_on_warehouse_withdraw_silver)
 	_ui.warehouse_deposit_item_requested.connect(_on_warehouse_deposit_item)
