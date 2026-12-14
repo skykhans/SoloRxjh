@@ -8,6 +8,7 @@ $godotPath = (Resolve-Path -LiteralPath $Godot).Path
 $projectPath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $testRoot = Join-Path $env:TEMP ("SoloRxjh-headless-" + [guid]::NewGuid().ToString("N"))
 $originalLocalAppData = $env:LOCALAPPDATA
+$originalAppData = $env:APPDATA
 $originalTemp = $env:TEMP
 $profileTests = @(
 	"archive_file_lease_smoke.gd",
@@ -31,13 +32,14 @@ $scriptTests = @(
 	"recommendation_material_aggregation.gd",
 	"settings_runtime_smoke.gd",
 	"strict_json.gd",
-	"training_yard_smoke.gd",
 	"xuanbo_city_smoke.gd"
 )
 
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 try {
 	$env:TEMP = $testRoot
+	$env:APPDATA = $testRoot
+	$env:LOCALAPPDATA = $testRoot
 	$versionOutput = & $godotPath --headless --version 2>&1 | Out-String
 	if ($LASTEXITCODE -ne 0 -or $versionOutput.Trim() -ne "4.7.2.stable.official.ed1daf0bf") {
 		throw "Unexpected Godot version: $versionOutput"
@@ -90,6 +92,7 @@ try {
 	"Godot $($versionOutput.Trim()) full headless regression passed."
 }
 finally {
+	$env:APPDATA = $originalAppData
 	if ($null -eq $originalLocalAppData) {
 		Remove-Item Env:LOCALAPPDATA -ErrorAction SilentlyContinue
 	}

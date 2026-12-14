@@ -48,6 +48,22 @@ func _initialize() -> void:
 		"A valid creation request did not produce its strict reserved event."
 	):
 		return
+	var snapshot := {
+		"identity": built_identity["identity"],
+		"random_state": plan["random_state"],
+		"location": {"position": [1.5, 0, -2.75], "yaw": 0.25},
+	}
+	var reservation: Dictionary = reserved_result["event"].duplicate(true)
+	reservation["plan"]["initial_character_digest"] = CREATION_COMMAND.CANONICAL_JSON.snapshot_sha256(snapshot)["digest"]
+	var changed: Dictionary = snapshot.duplicate(true)
+	changed["location"]["yaw"] = 0.5
+	if not _require(
+		CREATION_COMMAND.verify_snapshot_binding(reservation, PROFILE_ID, plan["rules_hash"], snapshot)["ok"]
+			and not CREATION_COMMAND.verify_snapshot_binding(reservation, PROFILE_ID, plan["rules_hash"], changed)["ok"]
+			and not CREATION_COMMAND.verify_snapshot_binding(reservation, PROFILE_ID, "d".repeat(64), snapshot)["ok"],
+		"Snapshot replay failed to bind the original rules and position."
+	):
+		return
 	var aborted_result: Dictionary = CREATION_COMMAND.build_aborted_event(
 		reserved_result["event"],
 		PROFILE_ID

@@ -1,6 +1,7 @@
 extends Control
 
 signal practice_requested
+signal city_requested(profile_name: String)
 signal quit_requested
 signal session_settings_changed(settings: Dictionary)
 
@@ -25,7 +26,6 @@ var _repository: RefCounted
 var _profile_list: VBoxContainer
 var _name_input: LineEdit
 var _create_button: Button
-var _enter_world_button: Button
 var _status: Label
 var _capacity_label: Label
 var _model_pivot: Node3D
@@ -106,7 +106,7 @@ func _build_layout() -> void:
 	columns.add_child(left_column)
 
 	var content: VBoxContainer = VBoxContainer.new()
-	content.add_theme_constant_override("separation", 18)
+	content.add_theme_constant_override("separation", 12)
 	left_column.add_child(content)
 
 	var brand: Label = Label.new()
@@ -142,7 +142,8 @@ func _build_layout() -> void:
 
 	var scroll: ScrollContainer = ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.custom_minimum_size = Vector2(0.0, 270.0)
+	scroll.custom_minimum_size = Vector2(0.0, 172.0)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	content.add_child(scroll)
 
 	_profile_list = VBoxContainer.new()
@@ -178,19 +179,24 @@ func _build_layout() -> void:
 	_status.add_theme_color_override("font_color", COLOR_MUTED)
 	content.add_child(_status)
 
-	_enter_world_button = _make_button("进入泫勃派", true)
-	_enter_world_button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	_enter_world_button.pressed.connect(_on_practice_pressed)
-	content.add_child(_enter_world_button)
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	content.add_child(actions)
+	var city_button := _make_button("泫勃派预览", true)
+	city_button.name = "CityButton"
+	city_button.pressed.connect(city_requested.emit.bind(""))
+	actions.add_child(city_button)
+	var practice_button := _make_button("演练场", false)
+	practice_button.name = "PracticeButton"
+	practice_button.pressed.connect(practice_requested.emit)
+	actions.add_child(practice_button)
 	var settings_button: Button = _make_button("本次设置", false)
-	settings_button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	settings_button.pressed.connect(_on_settings_pressed)
-	content.add_child(settings_button)
+	actions.add_child(settings_button)
 	var quit_button: Button = _make_button("退出游戏", false)
 	quit_button.name = "QuitButton"
-	quit_button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	quit_button.pressed.connect(_on_quit_pressed)
-	content.add_child(quit_button)
+	actions.add_child(quit_button)
 
 	var image_column: Control = Control.new()
 	image_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -266,7 +272,8 @@ func _build_map_overlay() -> void:
 	_map_overlay.add_child(close_button)
 
 	var map_button: Button = _make_button("查看地图", false)
-	map_button.position = Vector2(20.0, 22.0)
+	map_button.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	map_button.position = Vector2(-160.0, 46.0)
 	map_button.z_index = 2
 	map_button.pressed.connect(_map_overlay.show)
 	add_child(map_button)
@@ -546,11 +553,7 @@ func _on_settings_option_selected(index: int, key: String) -> void:
 
 func _on_settings_confirmed() -> void:
 	var candidate: Dictionary = _settings_values.duplicate(true)
-	var generation_before_apply: int = _settings_apply_generation
-	session_settings_changed.emit(candidate)
-	if _settings_apply_generation == generation_before_apply:
-		return
-	if _settings_profile_id.is_empty():
+	if not _apply_settings(candidate) or _settings_profile_id.is_empty():
 		return
 
 	var result: Dictionary = _repository.save_profile_settings(
@@ -587,6 +590,12 @@ func _on_settings_cancelled() -> void:
 	_settings_values = _confirmed_settings.duplicate(true)
 
 
+func _apply_settings(settings: Dictionary) -> bool:
+	var generation := _settings_apply_generation
+	session_settings_changed.emit(settings)
+	return _settings_apply_generation != generation
+
+
 func set_confirmed_session_settings(settings: Dictionary) -> void:
 	_confirmed_settings = settings.duplicate(true)
 	_settings_values = _confirmed_settings.duplicate(true)
@@ -609,8 +618,9 @@ func _build_character_view(parent: Control) -> void:
 	var viewport: SubViewport = SubViewport.new()
 	viewport.name = "CharacterPreviewViewport"
 	viewport.size = Vector2i(900, 900)
+	viewport.own_world_3d = true
 	viewport.transparent_bg = true
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	viewport_container.add_child(viewport)
 
 	var world: Node3D = Node3D.new()
@@ -746,7 +756,7 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	row.add_theme_stylebox_override("panel", style)
 
 	var row_content: HBoxContainer = HBoxContainer.new()
-	row_content.add_theme_constant_override("separation", 12)
+	row_content.add_theme_constant_override("separation", 8)
 	row.add_child(row_content)
 
 	var text: VBoxContainer = VBoxContainer.new()
@@ -779,6 +789,17 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	detail.add_theme_color_override("font_color", COLOR_MUTED)
 	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	text.add_child(detail)
+
+	var load_button := _make_button("载入", true)
+	load_button.name = "LoadProfileButton"
+	load_button.custom_minimum_size = Vector2(82.0, 46.0)
+	load_button.disabled = not _all_profiles_valid or not profile.get("valid", false)
+	load_button.tooltip_text = "应用档案设置并预览泫勃派，不写入游戏进度"
+	if profile.get("valid", false):
+		load_button.pressed.connect(
+			_on_load_pressed.bind(profile["profile_id"], int(profile["revision"]))
+		)
+	row_content.add_child(load_button)
 
 	var rename_button: Button = _make_button("改名", false)
 	rename_button.custom_minimum_size = Vector2(82.0, 46.0)
@@ -870,8 +891,20 @@ func _on_name_submitted(_submitted_text: String) -> void:
 	_on_create_pressed()
 
 
-func _on_practice_pressed() -> void:
-	practice_requested.emit()
+func _on_load_pressed(profile_id: String, revision: int) -> void:
+	var catalog: Dictionary = _repository.list_profiles()
+	if not catalog.get("ok", false):
+		show_settings_error(catalog["error"])
+		return
+	if catalog["all_valid"]:
+		for profile: Dictionary in catalog["profiles"]:
+			if profile["profile_id"] != profile_id or profile["revision"] != revision:
+				continue
+			if _apply_settings(profile["data"]["settings"]):
+				city_requested.emit(profile["profile_name"])
+			return
+	show_settings_error("档案已变更或无法验证，请重新选择。")
+	_refresh_profiles(true)
 
 
 func _on_rename_pressed(profile_id: String, profile_name: String, revision: int) -> void:

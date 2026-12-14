@@ -47,7 +47,33 @@ func _initialize() -> void:
 		):
 			return
 
-	print("Canonical JSON checks passed.")
+	var contract: Dictionary = JSON.parse_string(
+		FileAccess.get_file_as_string("res://docs/contracts/快照摘要.v1.json")
+	)
+	for vector: Dictionary in contract["golden_vectors"]:
+		var input := JSON.new()
+		if not _require(input.parse(vector["input_json"]) == OK, "Invalid snapshot fixture."):
+			return
+		var snapshot: Dictionary = CANONICAL_JSON.snapshot_sha256(input.data)
+		if not _require(
+			snapshot.get("text") == vector["encoded_tree_utf8"]
+				and snapshot.get("digest") == vector["sha256"],
+			"Snapshot encoding mismatch: %s" % vector["input_json"]
+		):
+			return
+	for invalid: Variant in [INF, NAN, 9007199254740992, -9007199254740992, {1: true}, Vector2.ZERO]:
+		if not _require(
+			not CANONICAL_JSON.snapshot_sha256({"nested": [invalid]})["ok"],
+			"Invalid nested snapshot data was accepted."
+		):
+			return
+	if not _require(
+		CANONICAL_JSON.snapshot_sha256(1)["digest"] == CANONICAL_JSON.snapshot_sha256(1.0)["digest"]
+			and CANONICAL_JSON.snapshot_sha256({})["digest"] != CANONICAL_JSON.snapshot_sha256([])["digest"],
+		"Snapshot type or number normalization failed."
+	):
+		return
+	print("Canonical JSON and snapshot checks passed.")
 	quit(0)
 
 

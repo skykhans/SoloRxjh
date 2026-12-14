@@ -62,18 +62,34 @@ func _run() -> void:
 			% [applied_master, archive_menu.get("_settings_values")]
 	):
 		return
-	archive_menu.emit_signal("practice_requested")
+	settings_dialog.hide()
+	var preview := archive_menu.find_child("CityButton", true, false) as Button
+	preview.pressed.emit()
 	await process_frame
-	var city: Control = application.get("_xuanbo_city") as Control
+	var city: Control = application.get("_active_scene") as Control
 	if not _require(
-		city != null and is_equal_approx(
+		city != null and city.profile_name.is_empty() and is_equal_approx(
 			float(application.get("_session_settings")["camera_distance"]),
 			9.0
 		),
 		"World entry did not preserve the current session camera setting."
 	):
 		return
-	city.exit_requested.emit()
+	var back := InputEventAction.new()
+	back.action = "close_or_pause"
+	back.pressed = true
+	city.call("_on_action", "world_map")
+	root.push_input(back)
+	if not _require(
+		not paused and not city.get("_overlay").visible,
+		"Closing a city panel also paused the game."
+	):
+		return
+	root.push_input(back)
+	var pause_dialog: ConfirmationDialog = application.get("_pause_dialog")
+	if not _require(paused and pause_dialog.visible, "The city pause menu did not open."):
+		return
+	pause_dialog.get_ok_button().pressed.emit()
 	await process_frame
 	var master_after_return: float = AudioServer.get_bus_volume_linear(
 		AudioServer.get_bus_index("Master")
@@ -169,6 +185,58 @@ func _run() -> void:
 			)
 			and str(archive_menu.get("_status").text).contains("档案保存失败"),
 		"A stale profile settings revision was reported as successfully saved."
+	):
+		return
+	settings_dialog.hide()
+	root.size = Vector2i(1280, 720)
+	await process_frame
+	await process_frame
+	var load_button := archive_menu.find_child("LoadProfileButton", true, false) as Button
+	var quit_button := archive_menu.find_child("QuitButton", true, false) as Button
+	if not _require(
+		load_button != null and not load_button.disabled
+			and root.get_visible_rect().encloses(load_button.get_global_rect())
+			and root.get_visible_rect().encloses(quit_button.get_global_rect()),
+		"Archive actions do not fit in the minimum window size."
+	):
+		return
+	load_button.pressed.emit()
+	await process_frame
+	city = application.get("_active_scene") as Control
+	if not _require(
+		city != null and city.profile_name == "设置继承"
+			and application.get("_session_settings") == unchanged_profile["data"]["settings"]
+			and is_equal_approx(AudioServer.get_bus_volume_linear(0), 0.42)
+			and archive_menu.get("_repository").list_profiles()["profiles"][0]["bytes"] == unchanged_profile["bytes"],
+		"Loading a profile must apply its saved settings without writing it."
+	):
+		return
+	city.call("_on_action", "character")
+	var preview_form = city.get("_preview")
+	preview_form._name_input.text = "试配角色"
+	preview_form.get_node("ApplyPreview").pressed.emit()
+	city.exit_requested.emit()
+	await process_frame
+	load_button.pressed.emit()
+	await process_frame
+	city = application.get("_active_scene") as Control
+	if not _require(
+		city.get("_preview") == null
+			and archive_menu.get("_repository").list_profiles()["profiles"][0]["bytes"] == unchanged_profile["bytes"],
+		"Character preview persisted after returning to the archive."
+	):
+		return
+	city.exit_requested.emit()
+	await process_frame
+	var renamed: Dictionary = archive_menu.get("_repository").rename_profile(
+		profile["profile_id"], profile["profile_name"], 2, "新档案名称"
+	)
+	load_button.pressed.emit()
+	await process_frame
+	if not _require(
+		renamed.get("ok", false) and application.get("_active_scene") == null
+			and archive_menu.visible and archive_menu.get("_status").text.contains("重新选择"),
+		"A stale archive row was allowed to enter the city."
 	):
 		return
 	print("Settings dialog, session application, and world entry smoke test passed.")

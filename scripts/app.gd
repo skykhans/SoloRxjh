@@ -8,10 +8,12 @@ const STRICT_JSON: Script = preload("res://scripts/strict_json.gd")
 const ARCHIVE_MENU: Script = preload("res://scripts/archive_menu.gd")
 const SETTINGS_RUNTIME: Script = preload("res://scripts/settings_runtime.gd")
 const XUANBO_CITY: PackedScene = preload("res://scenes/xuanbo_city.tscn")
+const TRAINING_YARD: PackedScene = preload("res://scenes/training_yard.tscn")
 
 var app_state: AppState = AppState.LOADING
 var _archive_menu: Control
-var _xuanbo_city: Control
+var _active_scene: Node
+var _pause_dialog: ConfirmationDialog
 var _settings_runtime: RefCounted
 var _session_settings: Dictionary = {}
 
@@ -53,10 +55,21 @@ func _ready() -> void:
 	if _archive_menu == null:
 		_fail("无法创建本地档案界面。")
 		return
-	_archive_menu.connect("practice_requested", _enter_xuanbo_city)
+	_archive_menu.connect("city_requested", _enter_xuanbo_city)
+	_archive_menu.connect("practice_requested", _enter_training_yard)
 	_archive_menu.connect("quit_requested", _quit_application)
 	_archive_menu.connect("session_settings_changed", _apply_session_settings)
 	add_child(_archive_menu)
+	_pause_dialog = ConfirmationDialog.new()
+	_pause_dialog.title = "游戏已暂停"
+	_pause_dialog.dialog_text = "返回档案将结束本次预览或演练，进度不会保存。"
+	_pause_dialog.get_ok_button().text = "返回档案"
+	_pause_dialog.get_cancel_button().text = "继续游戏"
+	_pause_dialog.theme = _archive_menu.theme
+	_pause_dialog.process_mode = Node.PROCESS_MODE_ALWAYS
+	_pause_dialog.confirmed.connect(_return_to_archive_menu)
+	_pause_dialog.visibility_changed.connect(_on_pause_visibility_changed)
+	add_child(_pause_dialog)
 	_apply_session_settings(_session_settings)
 	app_state = AppState.MAIN_MENU
 
@@ -253,26 +266,47 @@ static func _collect_json_paths(directory_path: String, output: Array[String]) -
 		_collect_json_paths(directory_path.path_join(child_directory), output)
 
 
-func _enter_xuanbo_city() -> void:
-	if app_state != AppState.MAIN_MENU or _xuanbo_city != null:
-		return
+func _unhandled_input(event: InputEvent) -> void:
+	if app_state == AppState.IN_GAME and event.is_action_pressed("close_or_pause"):
+		get_viewport().set_input_as_handled()
+		_pause_dialog.popup_centered()
+		_pause_dialog.get_cancel_button().grab_focus()
 
-	_xuanbo_city = XUANBO_CITY.instantiate() as Control
-	if _xuanbo_city == null:
-		_fail("无法创建泫勃派场景。")
+
+func _on_pause_visibility_changed() -> void:
+	get_tree().paused = _pause_dialog.visible
+
+
+func _enter_xuanbo_city(profile_name: String) -> void:
+	if app_state != AppState.MAIN_MENU:
 		return
-	_xuanbo_city.connect("exit_requested", _return_to_archive_menu)
-	_xuanbo_city.connect("settings_requested", _open_world_settings)
+	var city := XUANBO_CITY.instantiate()
+	city.profile_name = profile_name
+	city.settings_requested.connect(_open_world_settings)
+	_enter_scene(city)
+
+
+func _enter_training_yard() -> void:
+	if app_state != AppState.MAIN_MENU:
+		return
+	var yard := TRAINING_YARD.instantiate()
+	yard.camera_distance = _session_settings["camera_distance"]
+	_enter_scene(yard)
+
+
+func _enter_scene(scene: Node) -> void:
+	_active_scene = scene
+	scene.exit_requested.connect(_return_to_archive_menu)
 	_archive_menu.hide()
-	add_child(_xuanbo_city)
 	app_state = AppState.IN_GAME
+	add_child(scene)
 
 
 func _return_to_archive_menu() -> void:
-	if app_state != AppState.IN_GAME or _xuanbo_city == null:
+	if app_state != AppState.IN_GAME:
 		return
-	_xuanbo_city.queue_free()
-	_xuanbo_city = null
+	_active_scene.queue_free()
+	_active_scene = null
 	_archive_menu.show()
 	app_state = AppState.MAIN_MENU
 

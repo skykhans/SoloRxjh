@@ -16,14 +16,30 @@ func _initialize() -> void:
 		"Application did not reach the archive menu."
 	):
 		return
-	var yard_scene: PackedScene = load("res://scenes/training_yard.tscn") as PackedScene
-	var yard: Node3D = yard_scene.instantiate() as Node3D
-	application.add_child(yard)
+	var practice := archive_menu.find_child("PracticeButton", true, false) as Button
+	if not _require(practice != null and practice.is_visible_in_tree(), "Missing practice entry."):
+		return
+	var settings: Dictionary = application.get("_session_settings").duplicate(true)
+	settings["camera_distance"] = 12.0
+	archive_menu.session_settings_changed.emit(settings)
+	practice.pressed.emit()
 	await process_frame
+	var yard := application.get("_active_scene") as Node3D
 	if not _require(
-		yard != null and application.get("_xuanbo_city") == null,
-		"Training yard isolation setup failed."
+		yard != null and not archive_menu.visible and yard.camera_distance == 12.0,
+		"Practice entry did not apply the session camera setting."
 	):
+		return
+	var wheel := InputEventMouseButton.new()
+	wheel.pressed = true
+	wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	yard._handle_mouse_button(wheel)
+	if not _require(yard.camera_distance == 12.0, "Zoom out reversed at maximum distance."):
+		return
+	yard.camera_distance = 3.0
+	wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	yard._handle_mouse_button(wheel)
+	if not _require(yard.camera_distance == 3.0, "Zoom in reversed at minimum distance."):
 		return
 	var player: CharacterBody3D = yard.get_node_or_null("Player") as CharacterBody3D
 	var target: StaticBody3D = yard.get_node_or_null("TrainingTarget") as StaticBody3D
@@ -127,6 +143,31 @@ func _initialize() -> void:
 		"Training target defeat did not enter its timed recovery state."
 	):
 		return
+	var back := InputEventAction.new()
+	back.action = "close_or_pause"
+	back.pressed = true
+	root.push_input(back)
+	var pause_dialog: ConfirmationDialog = application.get("_pause_dialog")
+	var remaining: float = yard._target_respawn_timer
+	var position_before_pause := player.global_position
+	Input.action_press("move_forward")
+	for _frame: int in range(4):
+		await physics_frame
+	Input.action_release("move_forward")
+	if not _require(
+		paused and pause_dialog.visible and remaining == yard._target_respawn_timer
+			and position_before_pause == player.global_position,
+		"Pause did not suspend movement and target recovery."
+	):
+		return
+	pause_dialog.get_cancel_button().pressed.emit()
+	await physics_frame
+	await physics_frame
+	if not _require(
+		not paused and not pause_dialog.visible and yard._target_respawn_timer < remaining,
+		"Resuming did not restart target recovery."
+	):
+		return
 	yard._respawn_training_target()
 	if not _require(
 		yard._target_health == 100
@@ -136,8 +177,24 @@ func _initialize() -> void:
 	):
 		return
 
-	yard.queue_free()
-	yard = null
+	root.push_input(back)
+	pause_dialog.get_ok_button().pressed.emit()
+	await process_frame
+	if not _require(
+		not paused and archive_menu.visible and application.get("_active_scene") == null
+			and not is_instance_valid(yard),
+		"Leaving practice did not release the scene and restore the menu."
+	):
+		return
+	practice.pressed.emit()
+	await process_frame
+	yard = application.get("_active_scene") as Node3D
+	if not _require(
+		yard != null and yard.camera_distance == 12.0 and yard._target_health == 100,
+		"Re-entering practice retained transient state."
+	):
+		return
+	yard.exit_requested.emit()
 	await process_frame
 
 	print("Training yard movement and attack slice smoke test passed.")

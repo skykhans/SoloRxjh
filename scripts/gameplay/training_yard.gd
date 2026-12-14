@@ -143,11 +143,12 @@ func _process(delta: float) -> void:
 		_target_label.look_at(_camera.global_position, Vector3.UP)
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PAUSED:
+		_orbiting = false
+
+
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("close_or_pause"):
-		exit_requested.emit()
-		get_viewport().set_input_as_handled()
-		return
 	if event.is_action_pressed("normal_attack"):
 		_perform_practice_attack()
 		get_viewport().set_input_as_handled()
@@ -173,10 +174,10 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 		_orbiting = event.pressed
 		return
 	if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-		_camera_distance = maxf(4.0, _camera_distance - 0.6)
+		camera_distance -= 0.6
 		return
 	if event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
-		_camera_distance = minf(10.0, _camera_distance + 0.6)
+		camera_distance += 0.6
 		return
 	if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		_select_or_move(event.position)

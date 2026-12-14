@@ -53,14 +53,26 @@ static func validate(identity: Variant) -> Dictionary:
 		or name_result["character_name"] != identity["name"]
 	):
 		return _failure("Character name is not a normalized valid name.")
-	if typeof(identity["class_id"]) != TYPE_STRING or not CLASS_IDS.has(identity["class_id"]):
+	var appearance_result := validate_appearance(identity["class_id"], identity["appearance"])
+	if not appearance_result["ok"]:
+		return appearance_result
+	if not is_valid_utc_seconds(identity["created_at_utc"]):
+		return _failure("Character creation time must be a real UTC calendar second.")
+	return {
+		"ok": true,
+		"identity": identity.duplicate(true),
+		"name_comparison_key": name_result["comparison_key"],
+	}
+
+
+static func validate_appearance(class_id: Variant, appearance: Variant) -> Dictionary:
+	if typeof(class_id) != TYPE_STRING or not CLASS_IDS.has(class_id):
 		return _failure("Character class is not one of the fourteen supported identities.")
-	if not identity["appearance"] is Dictionary or not _has_exact_keys(
-		identity["appearance"],
+	if not appearance is Dictionary or not _has_exact_keys(
+		appearance,
 		["body_type", "skin_tone_id", "hairstyle_id", "outfit_palette_id"]
 	):
 		return _failure("Character appearance must match its strict four-key root.")
-	var appearance: Dictionary = identity["appearance"]
 	if (
 		typeof(appearance["body_type"]) != TYPE_STRING
 		or typeof(appearance["skin_tone_id"]) != TYPE_STRING
@@ -74,22 +86,16 @@ static func validate(identity: Variant) -> Dictionary:
 	):
 		return _failure("Character appearance contains an unknown choice.")
 	if (
-		identity["class_id"] in ["lu_fenglang", "zhen_fengbai"]
+		class_id in ["lu_fenglang", "zhen_fengbai"]
 		and appearance["body_type"] != "male"
 	):
 		return _failure("This class only supports the male body type.")
 	if (
-		identity["class_id"] == "dongling_shennv"
+		class_id == "dongling_shennv"
 		and appearance["body_type"] != "female"
 	):
 		return _failure("Dongling Shennv only supports the female body type.")
-	if not is_valid_utc_seconds(identity["created_at_utc"]):
-		return _failure("Character creation time must be a real UTC calendar second.")
-	return {
-		"ok": true,
-		"identity": identity.duplicate(true),
-		"name_comparison_key": name_result["comparison_key"],
-	}
+	return {"ok": true}
 
 
 static func is_valid_utc_seconds(value: Variant) -> bool:

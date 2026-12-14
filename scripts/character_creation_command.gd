@@ -123,20 +123,50 @@ static func build_reserved_event(
 	}
 
 
-static func build_aborted_event(
+static func _reserved_identity(
 	reserved_event: Variant,
 	authority_profile_id: String
 ) -> Dictionary:
-	if not _has_exact_keys(reserved_event, ["phase", "identity", "command", "plan"]):
-		return _failure("Only a strict reserved character creation event can be aborted.")
-	if reserved_event["phase"] != "reserved":
-		return _failure("Only a reserved character creation event can be aborted.")
-	var identity_result: Dictionary = build_character_identity(
+	if (
+		not _has_exact_keys(reserved_event, ["phase", "identity", "command", "plan"])
+		or reserved_event["phase"] != "reserved"
+	):
+		return _failure("Expected a reserved character creation event.")
+	return build_character_identity(
 		reserved_event["command"],
 		authority_profile_id,
 		reserved_event["identity"],
 		reserved_event["plan"]
 	)
+
+
+static func verify_snapshot_binding(
+	reserved_event: Variant,
+	authority_profile_id: String,
+	rules_hash: String,
+	snapshot: Dictionary
+) -> Dictionary:
+	var identity_result := _reserved_identity(reserved_event, authority_profile_id)
+	if not identity_result["ok"]:
+		return identity_result
+	var plan: Dictionary = reserved_event["plan"]
+	if (
+		rules_hash != plan["rules_hash"]
+		or snapshot.get("identity") != identity_result["identity"]
+		or snapshot.get("random_state") != plan["random_state"]
+	):
+		return _failure("Initial snapshot identity, rules or random state differ from the reservation.")
+	var digest: Dictionary = CANONICAL_JSON.snapshot_sha256(snapshot)
+	if not digest["ok"] or digest["digest"] != plan["initial_character_digest"]:
+		return _failure("Initial snapshot digest differs from the reservation.")
+	return {"ok": true}
+
+
+static func build_aborted_event(
+	reserved_event: Variant,
+	authority_profile_id: String
+) -> Dictionary:
+	var identity_result := _reserved_identity(reserved_event, authority_profile_id)
 	if not identity_result.get("ok", false):
 		return identity_result
 	var reservation_revision: Variant = reserved_event["plan"]["reservation_profile_revision"]
@@ -191,14 +221,9 @@ static func identify(command: Variant, authority_profile_id: String) -> Dictiona
 		or name_result["character_name"] != command["name"]
 	):
 		return _failure("Character name must be trimmed, NFC, and valid.")
-	var identity: Dictionary = {
-		"character_id": "character:identity-validation",
-		"name": command["name"],
-		"class_id": command["class_id"],
-		"appearance": command["appearance"],
-		"created_at_utc": "2000-01-01T00:00:00Z",
-	}
-	var identity_result: Dictionary = IDENTITY_VALIDATOR.validate(identity)
+	var identity_result: Dictionary = IDENTITY_VALIDATOR.validate_appearance(
+		command["class_id"], command["appearance"]
+	)
 	if not identity_result.get("ok", false):
 		return _failure("Character command identity is invalid: %s" % identity_result.get("error", "unknown"))
 

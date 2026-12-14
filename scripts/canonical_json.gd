@@ -30,6 +30,60 @@ static func sha256(value: Variant) -> Dictionary:
 	}
 
 
+static func snapshot_sha256(value: Variant) -> Dictionary:
+	var tree := _snapshot_tree(value)
+	if tree.is_empty():
+		return _failure("Snapshot contains an invalid number, object key or value type.")
+	var encoded := encode(tree)
+	if not encoded["ok"]:
+		return encoded
+	var text: String = encoded["text"]
+	return {"ok": true, "text": text, "digest": ("SoloRxjh:snapshot:v1\n" + text).sha256_text()}
+
+
+static func _snapshot_tree(value: Variant) -> Array:
+	match typeof(value):
+		TYPE_NIL:
+			return ["null"]
+		TYPE_BOOL:
+			return ["boolean", value]
+		TYPE_STRING:
+			return ["string", value]
+		TYPE_INT, TYPE_FLOAT:
+			if typeof(value) == TYPE_INT and (value < -9007199254740991 or value > 9007199254740991):
+				return []
+			if not is_finite(float(value)):
+				return []
+			var bits := PackedByteArray()
+			bits.resize(8)
+			bits.encode_double(0, 0.0 if value == 0 else float(value))
+			bits.reverse()
+			return ["number", bits.hex_encode()]
+		TYPE_ARRAY:
+			var children := []
+			for item: Variant in value:
+				var child := _snapshot_tree(item)
+				if child.is_empty():
+					return []
+				children.append(child)
+			return ["array", children]
+		TYPE_DICTIONARY:
+			var keys: Array = value.keys()
+			for key: Variant in keys:
+				if typeof(key) != TYPE_STRING:
+					return []
+			keys.sort_custom(_unicode_codepoint_less)
+			var members := []
+			for key: String in keys:
+				var child := _snapshot_tree(value[key])
+				if child.is_empty():
+					return []
+				members.append([key, child])
+			return ["object", members]
+		_:
+			return []
+
+
 static func _encode_value(value: Variant) -> Dictionary:
 	match typeof(value):
 		TYPE_NIL:

@@ -7,16 +7,20 @@ const MODEL_PATH := "res://assets/models/characters/fang_chen.glb"
 const BACKGROUND_PATH := "res://assets/images/qianzhu_valley_menu.png"
 const FONT_PATH := "res://assets/fonts/NotoSansCJKsc-Regular.otf"
 const VISUAL_STYLE: Script = preload("res://scripts/fang_chen_visual_style.gd")
+const CHARACTER_PREVIEW := preload("res://scripts/character_preview.gd")
 
 const TEXT := Color("#f0eee4")
 const MUTED := Color("#bbc7bd")
 const ACCENT := Color("#a9d7bd")
 const PANEL := Color("#14211fdc")
 
+var profile_name: String
 var _overlay: PanelContainer
 var _overlay_title: Label
 var _overlay_body: RichTextLabel
 var _model_pivot: Node3D
+var _preview: CHARACTER_PREVIEW
+var _character_status: Label
 
 
 func _ready() -> void:
@@ -33,12 +37,17 @@ func _ready() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event.is_action_pressed("close_or_pause"):
-		if _overlay != null and _overlay.visible:
-			_overlay.hide()
-		else:
-			_open_panel("暂停", "返回档案或退出游戏。")
+	if event.is_action_pressed("close_or_pause") and _overlay.visible:
+		_overlay.hide()
 		get_viewport().set_input_as_handled()
+		return
+	if get_viewport().gui_get_focus_owner() is LineEdit:
+		return
+	for action: String in ["character", "inventory", "skills"]:
+		if event.is_action_pressed("open_" + action):
+			_on_action(action)
+			get_viewport().set_input_as_handled()
+			return
 
 
 func _build_scene() -> void:
@@ -123,8 +132,14 @@ func _build_hud() -> void:
 	var status := VBoxContainer.new()
 	status.add_theme_constant_override("separation", 5)
 	top_left.add_child(status)
-	status.add_child(_label("角色尚未载入", 20, TEXT))
-	status.add_child(_label("泫勃派  |  安全城区", 15, ACCENT))
+	var title := _label("泫勃派预览" if profile_name.is_empty() else "档案 · " + profile_name, 20, TEXT)
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title.tooltip_text = title.text
+	title.mouse_filter = Control.MOUSE_FILTER_PASS
+	status.add_child(title)
+	_character_status = _label("角色尚未载入  |  不保存进度", 15, ACCENT)
+	_character_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	status.add_child(_character_status)
 
 	var location := _label("泫勃派", 26, TEXT)
 	location.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -190,7 +205,7 @@ func _build_hud() -> void:
 	var chat := _panel(Vector2(24, -150), Vector2(430, 122))
 	chat.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	chat.name = "ChatPanel"
-	var chat_text := _label("泫勃派城区\n角色、任务、商店与交易服务尚未接入。", 14, MUTED)
+	var chat_text := _label("泫勃派城区\n按 C 试配角色，按 B 查看初装，按 K 查看初始武学。\n预览不会保存进度。", 14, MUTED)
 	chat_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	chat.add_child(chat_text)
 
@@ -205,10 +220,10 @@ func _build_hud() -> void:
 
 
 func _build_overlay() -> void:
-	_overlay = _panel(Vector2.ZERO, Vector2(620, 440))
+	_overlay = _panel(Vector2.ZERO, Vector2(620, 470))
 	_overlay.name = "GamePanel"
-	_overlay.set_anchors_preset(Control.PRESET_CENTER)
-	_overlay.position = Vector2(-310, -220)
+	_overlay.size = _overlay.custom_minimum_size
+	_overlay.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_KEEP_SIZE)
 	_overlay.z_index = 8
 	_overlay.visible = false
 	var content := VBoxContainer.new()
@@ -291,12 +306,14 @@ func _on_action(action: String) -> void:
 			exit_requested.emit()
 		"world_map":
 			_open_panel("世界地图", "[color=#a9d7bd]泫勃派[/color] · 当前所在\n\n当前可见：泫勃派城区。此处为安全据点。\n\n区域切换会在地图内容制作并接入后开放。")
-		"inventory":
-			_open_panel("背包", "背包暂未接入角色存档。")
 		"character":
-			_open_panel("角色", "角色档案与属性系统尚未接入。")
-		"skills":
-			_open_panel("武学", "武学配置尚未接入。")
+			_open_character_preview()
+		"inventory", "skills":
+			if _preview == null or _preview.selection.is_empty():
+				_open_character_preview()
+				return
+			var title := "背包预览" if action == "inventory" else "武学预览"
+			_open_panel(title, _preview.panel_text(action))
 		"quests":
 			_open_panel("任务", "当前没有已接入的正式任务。")
 		"official_shop":
@@ -309,7 +326,32 @@ func _on_action(action: String) -> void:
 			settings_requested.emit()
 
 
+func _open_character_preview() -> void:
+	if _preview == null:
+		_preview = CHARACTER_PREVIEW.new()
+		var result := _preview.configure()
+		if not result["ok"]:
+			_preview.free()
+			_preview = null
+			_open_panel("无法预览角色", result["error"])
+			return
+		_overlay_body.get_parent().add_child(_preview)
+		_preview.applied.connect(_on_preview_applied)
+	_overlay_title.text = "角色试配"
+	_overlay_body.hide()
+	_preview.show()
+	_overlay.show()
+
+
+func _on_preview_applied(summary: String) -> void:
+	_character_status.text = "预览 · " + summary
+	_overlay.hide()
+
+
 func _open_panel(title: String, body: String) -> void:
+	if _preview != null:
+		_preview.hide()
+	_overlay_body.show()
 	_overlay_title.text = title
 	_overlay_body.text = body
 	_overlay.show()

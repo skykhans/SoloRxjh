@@ -67,22 +67,68 @@ const BIRTH_ANCHOR_ID: String = "story_workcamp_start"
 static func resolve(class_id: Variant) -> Dictionary:
 	if typeof(class_id) != TYPE_STRING or not IDENTITY_VALIDATOR.CLASS_IDS.has(class_id):
 		return _failure("Character class is not one of the fourteen supported identities.")
-	var file: FileAccess = FileAccess.open(TEMPLATE_PATH, FileAccess.READ)
-	if file == null:
-		return _failure("Character template contract is unreadable.")
-	var source: String = file.get_as_text()
-	if STRICT_JSON.has_duplicate_object_keys(source):
-		return _failure("Character template contract contains duplicate object keys.")
-	var json: JSON = JSON.new()
-	if json.parse(source) != OK:
-		return _failure("Character template contract is invalid JSON.")
-	var validation: Dictionary = validate_document(json.data)
+	var document: Variant = _read_json_contract(TEMPLATE_PATH)
+	var validation: Dictionary = validate_document(document)
 	if not validation.get("ok", false):
 		return validation
-	for template: Dictionary in json.data["templates"]:
+	for template: Dictionary in document["templates"]:
 		if template["class_id"] == class_id:
 			return {"ok": true, "template": template.duplicate(true)}
 	return _failure("Character template is missing the requested class.")
+
+
+static func preview_catalog() -> Dictionary:
+	var document: Variant = _read_json_contract(TEMPLATE_PATH)
+	var validation := validate_document(document)
+	if not validation["ok"]:
+		return validation
+	var growth: Variant = _read_json_contract("res://docs/contracts/职业基础成长.v1.json")
+	var appearance: Variant = _read_json_contract("res://docs/contracts/角色身份与外观.v1.json")
+	if not growth is Dictionary or not growth.get("classes") is Array or not appearance is Dictionary:
+		return _failure("无法读取职业成长或外观配置。")
+	var classes: Dictionary = {}
+	for entry: Variant in growth["classes"]:
+		if (
+			not entry is Dictionary or not IDENTITY_VALIDATOR.CLASS_IDS.has(entry.get("class_id"))
+			or classes.has(entry["class_id"]) or not _has_name(entry)
+			or not entry.get("base") is Dictionary
+		):
+			return _failure("职业成长配置无效或重复。")
+		for field: String in ["max_hp", "max_mana", "attack", "defense"]:
+			var value: Variant = entry["base"].get(field)
+			if not _is_finite_number(value) or value <= 0 or value != floor(value):
+				return _failure("职业基础属性无效：%s" % field)
+		classes[entry["class_id"]] = {"name": entry["name"], "base": entry["base"]}
+	for template: Dictionary in document["templates"]:
+		if not classes.has(template["class_id"]):
+			return _failure("缺少职业成长配置：%s" % template["class_id"])
+		classes[template["class_id"]]["template"] = template
+	var options: Dictionary = {}
+	var ids := {
+		"skin_tones": IDENTITY_VALIDATOR.SKIN_TONE_IDS,
+		"hairstyles": IDENTITY_VALIDATOR.HAIRSTYLE_IDS,
+		"outfit_palettes": IDENTITY_VALIDATOR.OUTFIT_PALETTE_IDS,
+	}
+	for field: String in ids:
+		var choices: Variant = appearance.get(field)
+		if not choices is Array or choices.size() != ids[field].size():
+			return _failure("外观选项数量无效：%s" % field)
+		options[field] = {}
+		for choice: Variant in choices:
+			if (
+				not choice is Dictionary or not ids[field].has(choice.get("id"))
+				or options[field].has(choice["id"]) or not _has_name(choice)
+			):
+				return _failure("外观选项无效：%s" % field)
+			options[field][choice["id"]] = choice["name"]
+	return {
+		"ok": true, "classes": classes, "options": options,
+		"items": validation["items"], "abilities": validation["abilities"],
+	}
+
+
+static func _has_name(entry: Dictionary) -> bool:
+	return entry.get("name") is String and not entry["name"].strip_edges().is_empty()
 
 
 static func resolve_initial_components() -> Dictionary:
@@ -114,6 +160,9 @@ static func validate_document(
 ) -> Dictionary:
 	if not document is Dictionary:
 		return _failure("Character template contract root must be an object.")
+	var world: Variant = world_graph_override
+	if world == null:
+		world = _read_json_contract(WORLD_GRAPH_PATH)
 	if (
 		not document.get("templates") is Array
 		or document["templates"].size() != IDENTITY_VALIDATOR.CLASS_IDS.size()
@@ -122,7 +171,8 @@ static func validate_document(
 		or not document.get("equipment_layout_profile") is Dictionary
 		or not document.get("basic_attack_profiles") is Array
 		or not document.get("active_ability_definitions") is Array
-		or not _validate_location_state_ref(document, world_graph_override)
+		or not _validate_location_state_ref(document, world)
+		or not _has_valid_birth_anchor_in_document(world, BIRTH_ANCHOR_ID)
 		or not _validate_initial_component_bindings()
 	):
 		return _failure("Character template contract or initial component source bindings are invalid.")
@@ -131,6 +181,7 @@ static func validate_document(
 	for item_value: Variant in document["items"]:
 		if (
 			not item_value is Dictionary
+			or not _has_name(item_value)
 			or typeof(item_value.get("item_id")) != TYPE_STRING
 			or item_value["item_id"].strip_edges().is_empty()
 			or items_by_id.has(item_value["item_id"])
@@ -155,6 +206,7 @@ static func validate_document(
 	for ability_value: Variant in document["active_ability_definitions"]:
 		if (
 			not ability_value is Dictionary
+			or not _has_name(ability_value)
 			or typeof(ability_value.get("ability_id")) != TYPE_STRING
 			or ability_value["ability_id"].strip_edges().is_empty()
 			or typeof(ability_value.get("class_id")) != TYPE_STRING
@@ -207,8 +259,7 @@ static func validate_document(
 			document,
 			items_by_id,
 			attack_profiles,
-			abilities_by_id,
-			world_graph_override
+			abilities_by_id
 		)
 		if not template_error.is_empty():
 			return _failure("%s: %s" % [class_id, template_error])
@@ -216,12 +267,12 @@ static func validate_document(
 	for class_id: String in IDENTITY_VALIDATOR.CLASS_IDS:
 		if not seen_classes.has(class_id):
 			return _failure("Character template registry does not cover all fourteen classes.")
-	return {"ok": true}
+	return {"ok": true, "items": items_by_id, "abilities": abilities_by_id}
 
 
 static func _validate_location_state_ref(
 		template_contract: Dictionary,
-		world_graph_override: Variant = null
+		world_graph: Variant
 ) -> bool:
 	var reference: Variant = template_contract.get("location_state_ref")
 	if (
@@ -231,9 +282,6 @@ static func _validate_location_state_ref(
 		or reference.get("pointer") != "/character_location"
 	):
 		return false
-	var world_graph: Variant = world_graph_override
-	if world_graph == null:
-		world_graph = _read_json_contract(WORLD_GRAPH_PATH)
 	if not world_graph is Dictionary:
 		return false
 	var location_owner: Variant = world_graph.get("character_location")
@@ -266,8 +314,7 @@ static func _validate_template(
 	document: Dictionary,
 	items_by_id: Dictionary,
 	attack_profiles: Dictionary,
-	abilities_by_id: Dictionary,
-	world_graph_override: Variant = null
+	abilities_by_id: Dictionary
 ) -> String:
 	var class_id: String = template["class_id"]
 	var state: Dictionary = document["initial_state_profile"]
@@ -282,7 +329,6 @@ static func _validate_template(
 		or template["base_growth_ref"].get("file") != "职业基础成长.v1.json"
 		or template["base_growth_ref"].get("class_id") != class_id
 		or template["birth_anchor_id"] != BIRTH_ANCHOR_ID
-		or not _has_valid_birth_anchor(template["birth_anchor_id"], world_graph_override)
 		or template["equipment_layout_profile"] != "two_empty_sets_14_slots"
 		or template["active_loadout_id"] != "primary"
 		or not _is_exact_integer(template["silver"], 2000)
@@ -502,19 +548,6 @@ static func _is_array_index(value: String) -> bool:
 		if value.unicode_at(index) not in range(48, 58):
 			return false
 	return true
-
-
-static func _has_valid_birth_anchor(
-		anchor_id: String,
-		world_graph_override: Variant = null
-) -> bool:
-	var world_graph: Variant = world_graph_override
-	if world_graph == null:
-		world_graph = _read_json_contract(WORLD_GRAPH_PATH)
-	return _has_valid_birth_anchor_in_document(
-		world_graph,
-		anchor_id
-	)
 
 
 static func _has_valid_birth_anchor_in_document(
