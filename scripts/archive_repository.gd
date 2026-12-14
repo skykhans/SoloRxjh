@@ -1,13 +1,16 @@
 class_name ArchiveRepository
 extends RefCounted
 
-const ARCHIVE_SCHEMA_PATH: String = "res://docs/contracts/新空档案.schema.json"
-const METADATA_SCHEMA_PATH: String = "res://docs/contracts/档案元数据投影.schema.json"
-const METADATA_OWNER_PATH: String = "res://docs/contracts/档案元数据与设置.v1.json"
+const CONFIG_PATH := "res://assets/config/empty_profile.json"
+const CANONICAL_JSON := preload("res://scripts/canonical_json.gd")
+# Schema v5 fixes all initial values except profile_id, profile_name and settings.
+const EMPTY_PROFILE_V5_SHA256 := "d76f82cd47579d67510f6140aa1632248ab4ba2c5ea9f6f2ee86c334bce85aae"
+const CONFIG_LOADER := preload("res://scripts/config_loader.gd")
+const SETTINGS_CONFIG := preload("res://scripts/settings_config.gd")
+const CREATION := preload("res://scripts/character_creation_command.gd")
 const ARCHIVE_FILE_LEASE: Script = preload("res://scripts/archive_file_lease.gd")
 const UNICODE_NORMALIZER: Script = preload("res://scripts/unicode15_normalizer.gd")
 const STRICT_JSON: Script = preload("res://scripts/strict_json.gd")
-const JSON_SCHEMA_VALIDATOR: Script = preload("res://scripts/json_schema_validator.gd")
 const APP_DATA_DIRECTORY_NAME: String = "SoloRxjh"
 const MAX_ARCHIVES: int = 3
 
@@ -16,7 +19,7 @@ var _profiles_directory_error: String = ""
 var _pending_profile_id: String
 var _pending_profile_name: String
 var _pending_profile_settings: Dictionary = {}
-var _profile_schema_validator: RefCounted
+var _template: Dictionary = CONFIG_LOADER.read_object(CONFIG_PATH, validate_config)
 
 
 func _init(profiles_directory: String = "") -> void:
@@ -202,6 +205,8 @@ func _commit_profile_settings(
 	)
 	if not latest.get("ok", false):
 		return latest
+	if latest["read_only"]:
+		return _failure("旧版角色档案只读，无法保存设置。")
 	if (
 		latest["profile_id"] != target["profile_id"]
 		or int(latest["revision"]) != expected_profile_revision
@@ -210,13 +215,7 @@ func _commit_profile_settings(
 	if not settings is Dictionary:
 		return _failure("设置无效：必须是对象。")
 	var candidate_settings: Dictionary = settings.duplicate(true)
-	var metadata_result: Dictionary = _read_json(METADATA_OWNER_PATH)
-	if not metadata_result.get("ok", false):
-		return _failure(metadata_result.get("error", "设置合同读取失败。"))
-	var settings_error: String = _validate_settings(
-		candidate_settings,
-		metadata_result["data"]["default_settings"]
-	)
+	var settings_error := SETTINGS_CONFIG.validate_settings(candidate_settings)
 	if not settings_error.is_empty():
 		return _failure("设置无效：%s" % settings_error)
 	if latest["data"]["settings"] == candidate_settings:
@@ -637,6 +636,8 @@ func _commit_profile_rename(
 	)
 	if not latest.get("ok", false):
 		return latest
+	if latest["read_only"]:
+		return _failure("旧版角色档案只读，无法改名。")
 	if (
 		latest["profile_id"] != target["profile_id"]
 		or latest["profile_name"] != expected_profile_name
@@ -777,27 +778,7 @@ func _scan_profiles(directory_lease: Variant) -> Dictionary:
 			if not read_result.get("ok", false):
 				profile["error"] = "档案不可读：%s" % read_result.get("error", "unknown")
 			else:
-				var source: String = read_result["bytes"].get_string_from_utf8()
-				if STRICT_JSON.has_duplicate_object_keys(source):
-					profile["error"] = "JSON包含重复对象键"
-				else:
-					var json: JSON = JSON.new()
-					var parse_error: Error = json.parse(source)
-					if parse_error != OK:
-						profile["error"] = "JSON错误：%s" % json.get_error_message()
-					elif not json.data is Dictionary:
-						profile["error"] = "档案根节点必须是对象"
-					else:
-						var validation: Dictionary = _validate_profile(
-							json.data,
-							file_name,
-							STRICT_JSON.has_integer_object_field_token(source, "revision"),
-							true,
-							_has_integer_resolution_tokens(source)
-						)
-						if validation.get("ok", false):
-							validation["bytes"] = read_result["bytes"]
-						profile.merge(validation, true)
+				profile.merge(_decode_profile(read_result["bytes"], file_name), true)
 		profiles.push_back(profile)
 
 	var names: Dictionary = {}
@@ -825,90 +806,81 @@ func _scan_profiles(directory_lease: Variant) -> Dictionary:
 	}
 
 
-func _validate_profile(
-		profile: Dictionary,
-		file_name: String,
-		revision_source_is_integer_token: bool = true,
-		revision_was_parsed_from_json: bool = false,
-		resolution_source_has_integer_tokens: bool = true
-) -> Dictionary:
-	var schema_result: Dictionary = _read_json(ARCHIVE_SCHEMA_PATH)
-	if not schema_result.get("ok", false):
-		return _failure(schema_result["error"])
-	var metadata_result: Dictionary = _read_json(METADATA_OWNER_PATH)
-	if not metadata_result.get("ok", false):
-		return _failure(metadata_result["error"])
+func _decode_profile(bytes: PackedByteArray, file_name: String) -> Dictionary:
+	var parsed: Dictionary = STRICT_JSON.parse(bytes.get_string_from_utf8())
+	if not parsed["ok"]:
+		return parsed
+	if not parsed["data"] is Dictionary:
+		return _failure("档案根节点必须是对象")
+	var validation := _validate_profile(parsed["data"], file_name)
+	if validation["ok"]:
+		validation["bytes"] = bytes
+	return validation
 
-	if _profile_schema_validator == null:
-		_profile_schema_validator = JSON_SCHEMA_VALIDATOR.new()
-	var schema_candidate: Dictionary = profile.duplicate(true)
-	schema_candidate["revision"] = 1
-	var schema_validation: Dictionary = _profile_schema_validator.validate(
-		schema_candidate,
-		schema_result["data"]
-	)
-	if not schema_validation.get("ok", false):
-		return _failure(
-			"档案不符合正式schema：%s" % schema_validation.get("error", "unknown")
-		)
-	var required: Array = schema_result["data"].get("required", [])
-	if required.size() != 75 or profile.size() != required.size():
-		return _failure("档案字段数不符合完整空档案合同")
-	for field: String in required:
+
+static func validate_config(data: Dictionary) -> String:
+	var result: Dictionary = CANONICAL_JSON.sha256(data)
+	if not result["ok"] or result["digest"] != EMPTY_PROFILE_V5_SHA256:
+		return "空档案配置与第 5 版规定的 72 项初值不一致。"
+	return ""
+
+
+func _validate_profile(profile: Dictionary, file_name: String) -> Dictionary:
+	if not _template["ok"]:
+		return _failure(_template["error"])
+	if profile.size() != 75 or not profile.has_all(["profile_id", "profile_name", "settings", "revision"]):
+		return _failure("档案不符合正式schema：必须包含完整的75个字段。")
+	var defaults: Dictionary = _template["data"]
+	var journey: bool = profile.get("characters") is Array and not profile["characters"].is_empty()
+	for field: String in defaults:
 		if not profile.has(field):
-			return _failure("档案缺少字段：%s" % field)
+			return _failure("档案不符合正式schema：缺少 %s" % field)
+		if field == "revision" or (journey and field in [
+			"selected_character_id", "characters", "character_creation_events", "settlement_next_id",
+		]):
+			continue
+		var value: Variant = profile[field]
+		var expected: Variant = defaults[field]
+		# JSON Schema compares numeric constants by value, including existing 0.0 counters.
+		if typeof(value) != typeof(expected) and not (expected is int and value is float):
+			return _failure("档案不符合正式schema：%s 类型无效" % field)
+		if value != expected:
+			return _failure("档案不符合正式schema：%s" % field)
 
 	var profile_id: String = file_name.substr(0, file_name.length() - 5)
 	if file_name != "%s.json" % profile_id or not _is_profile_id(profile_id):
 		return _failure("档案文件名不符合profile_id")
-	if profile.get("profile_id") != profile_id:
+	if not profile["profile_id"] is String or profile["profile_id"] != profile_id:
 		return _failure("profile_id与档案文件名不一致")
-	var revision_type: int = typeof(profile.get("revision"))
 	if (
-		not revision_source_is_integer_token
-		or (
-			revision_type != TYPE_INT
-			and not (revision_was_parsed_from_json and revision_type == TYPE_FLOAT)
-		)
-		or not is_finite(float(profile["revision"]))
-		or floor(float(profile["revision"])) != float(profile["revision"])
+		not profile["revision"] is int
 		or profile["revision"] < 1
 		or profile["revision"] > 9007199254740991
 	):
 		return _failure("档案revision无效")
 
+	if not profile["profile_name"] is String:
+		return _failure("档案显示名必须是字符串")
 	var name_result: Dictionary = UNICODE_NORMALIZER.normalize_profile_name(
-		str(profile.get("profile_name", ""))
+		profile["profile_name"]
 	)
 	if not name_result.get("ok", false) or name_result["profile_name"] != profile["profile_name"]:
 		return _failure("档案显示名不是有效规范名")
-	var settings_error: String = _validate_settings(
-		profile.get("settings"),
-		metadata_result["data"]["default_settings"],
-		resolution_source_has_integer_tokens
-	)
+	var settings_error := SETTINGS_CONFIG.validate_settings(profile.get("settings"))
 	if not settings_error.is_empty():
 		return _failure("档案settings无效：%s" % settings_error)
-	profile["settings"]["window_resolution"] = [
-		int(profile["settings"]["window_resolution"][0]),
-		int(profile["settings"]["window_resolution"][1]),
-	]
 
-	var template_result: Dictionary = _build_empty_profile(
-		profile_id,
-		profile["profile_name"]
-	)
-	if not template_result.get("ok", false):
-		return _failure(template_result["error"])
-	for field: String in required:
-		if field in ["profile_id", "profile_name", "revision", "settings"]:
-			continue
-		if profile[field] != template_result["data"][field]:
-			return _failure("当前档案不属于已实现的空档案格式：%s" % field)
-
+	var selected: Dictionary = {}
+	if journey:
+		var inspection := _inspect_local_journey(profile)
+		if not inspection["ok"]:
+			return inspection
+		selected = inspection["identity"]
 	return {
 		"ok": true,
 		"valid": true,
+		"read_only": journey,
+		"selected_identity": selected,
 		"error": "",
 		"file_name": file_name,
 		"profile_id": profile_id,
@@ -918,6 +890,66 @@ func _validate_profile(
 		"character_count": profile["characters"].size(),
 		"data": profile,
 	}
+
+
+func _inspect_local_journey(profile: Dictionary) -> Dictionary:
+	var characters: Array = profile["characters"]
+	var events: Variant = profile["character_creation_events"]
+	if (
+		characters.size() > 6 or not events is Array or events.size() != characters.size()
+		or not _legacy_integer(profile["settlement_next_id"], events.size())
+		or not profile["selected_character_id"] is String
+	):
+		return _failure("旧版档案的角色与创建记录不匹配。")
+	var identities := {}
+	for character: Variant in characters:
+		if not character is Dictionary or not character.get("local_journey") is Dictionary:
+			return _failure("暂不支持此角色档案格式。")
+		var journey: Dictionary = character["local_journey"]
+		if not _legacy_integer(journey.get("format_version"), 15) or not journey.get("events") is Array:
+			return _failure("无法识别旧版角色历程。")
+		var checked: Dictionary = CREATION.IDENTITY_VALIDATOR.validate(character.get("identity"))
+		if not checked["ok"] or identities.has(checked["identity"]["character_id"]):
+			return _failure("旧版角色身份无效或重复。")
+		identities[checked["identity"]["character_id"]] = checked["identity"]
+	var selected: Variant = identities.get(profile["selected_character_id"])
+	if selected == null:
+		return _failure("所选角色不在此档案中。")
+	for index: int in range(events.size()):
+		var event: Variant = events[index]
+		if (
+			not event is Dictionary or event.get("phase") != "committed"
+			or not event.get("command") is Dictionary or not event.get("identity") is Dictionary
+			or not event.get("plan") is Dictionary or not event["plan"].get("random_state") is Dictionary
+		):
+			return _failure("旧版角色创建记录不完整。")
+		# The old writer emitted whole numbers as floats. Convert only the identity inputs.
+		var command: Dictionary = event["command"].duplicate()
+		var allocation: Dictionary = event["identity"].duplicate()
+		var plan: Dictionary = event["plan"].duplicate(true)
+		var revision: Variant = command.get("expected_profile_revision")
+		if (
+			not (revision is int or revision is float) or revision < 1 or revision != floor(revision)
+			or revision + 2 > profile["revision"]
+			or not _legacy_integer(allocation.get("allocation_index"), index)
+			or not _legacy_integer(plan.get("reservation_profile_revision"), int(revision) + 1)
+			or not _legacy_integer(event.get("decision_profile_revision"), int(revision) + 2)
+			or not _legacy_integer(plan["random_state"].get("next_block"), 0)
+		):
+			return _failure("旧版创建记录的编号或修订无效。")
+		command["expected_profile_revision"] = int(revision)
+		allocation["allocation_index"] = index
+		plan["reservation_profile_revision"] = int(revision) + 1
+		plan["random_state"]["next_block"] = 0
+		var result := CREATION.build_character_identity(command, profile["profile_id"], allocation, plan)
+		if not result["ok"] or identities.get(plan["character_id"]) != result["identity"]:
+			return _failure("旧版角色与创建记录的身份不一致。")
+		identities.erase(plan["character_id"])
+	return {"ok": true, "identity": selected}
+
+
+static func _legacy_integer(value: Variant, expected: int) -> bool:
+	return (value is int or value is float) and value == expected
 
 
 func _is_empty_profile(profile: Dictionary) -> bool:
@@ -933,145 +965,33 @@ func _is_empty_profile(profile: Dictionary) -> bool:
 	)
 
 
-func _validate_settings(
-		settings: Variant,
-		defaults: Dictionary,
-		resolution_source_has_integer_tokens: bool = true
-) -> String:
-	if not settings is Dictionary or settings.size() != defaults.size():
-		return "键数"
-	for key: String in defaults:
-		if not settings.has(key):
-			return key
-	for key: String in ["master_volume", "music_volume", "sfx_volume", "ui_volume"]:
-		if not _finite_number_in_range(settings[key], 0.0, 1.0):
-			return key
-	if not _finite_number_in_range(settings["camera_distance"], 3.0, 12.0):
-		return "camera_distance"
-	if not settings["window_mode"] in ["windowed", "borderless_fullscreen"]:
-		return "window_mode"
-	var resolution: Variant = settings["window_resolution"]
-	if (
-		not resolution_source_has_integer_tokens
-		or not resolution is Array
-		or resolution.size() != 2
-	):
-		return "window_resolution"
-	var resolution_matches_allowed_size: bool = false
-	for allowed_size: Array in [[1280, 720], [1600, 900], [1920, 1080], [2560, 1440]]:
-		if (
-			typeof(resolution[0]) in [TYPE_INT, TYPE_FLOAT]
-			and typeof(resolution[1]) in [TYPE_INT, TYPE_FLOAT]
-			and float(resolution[0]) == float(allowed_size[0])
-			and float(resolution[1]) == float(allowed_size[1])
-		):
-			resolution_matches_allowed_size = true
-			break
-	if not resolution_matches_allowed_size:
-		return "window_resolution"
-	if not settings["graphics_preset"] in ["low", "medium", "high"]:
-		return "graphics_preset"
-	if typeof(settings["vsync_enabled"]) != TYPE_BOOL:
-		return "vsync_enabled"
-	return ""
-
-
-func _finite_number_in_range(value: Variant, minimum: float, maximum: float) -> bool:
-	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
-		return false
-	var numeric_value: float = float(value)
-	return is_finite(numeric_value) and numeric_value >= minimum and numeric_value <= maximum
-
-
 func _build_empty_profile(
 		profile_id: String,
 		profile_name: String,
 		settings_override: Variant = null
 ) -> Dictionary:
-	var schema_result: Dictionary = _read_json(ARCHIVE_SCHEMA_PATH)
-	if not schema_result.get("ok", false):
-		return schema_result
-	var metadata_schema_result: Dictionary = _read_json(METADATA_SCHEMA_PATH)
-	if not metadata_schema_result.get("ok", false):
-		return metadata_schema_result
-	var metadata_owner_result: Dictionary = _read_json(METADATA_OWNER_PATH)
-	if not metadata_owner_result.get("ok", false):
-		return metadata_owner_result
-	var settings_result: Dictionary = _resolve_creation_settings(
-		settings_override,
-		metadata_owner_result["data"]["default_settings"]
-	)
-	if not settings_result.get("ok", false):
-		return _failure(settings_result.get("error", "档案设置无效。"))
-
-	var schema: Dictionary = schema_result["data"]
-	var properties: Dictionary = schema.get("properties", {})
-	var metadata_properties: Dictionary = metadata_schema_result["data"].get("properties", {})
-	var metadata_owner: Dictionary = metadata_owner_result["data"]
-	var profile: Dictionary = {}
-	var required: Array = schema.get("required", [])
-	if required.size() != 75 or properties.size() != required.size():
-		return _failure("新空档案合同字段数量不是75")
-
-	for field: String in required:
-		var property: Dictionary = properties.get(field, {})
-		if property.is_empty():
-			return _failure("新空档案合同缺少字段定义：%s" % field)
-		if field == "profile_id":
-			profile[field] = profile_id
-		elif field == "profile_name":
-			profile[field] = profile_name
-		elif field == "settings":
-			profile[field] = settings_result["settings"].duplicate(true)
-			profile[field]["window_resolution"] = [
-				int(profile[field]["window_resolution"][0]),
-				int(profile[field]["window_resolution"][1]),
-			]
-		elif field == "revision":
-			profile[field] = 1
-		elif field in ["schema_version", "content_version"]:
-			var metadata_property: Dictionary = metadata_properties.get(field, {})
-			if not metadata_property.has("const"):
-				return _failure("元数据owner未定义初值：%s" % field)
-			profile[field] = metadata_property["const"]
-		elif property.has("const"):
-			profile[field] = _copy_value(property["const"])
-		elif property.get("maxItems") == 0:
-			profile[field] = []
-		elif property.get("maxProperties") == 0:
-			profile[field] = {}
-		else:
-			return _failure("新空档案字段没有完整初值：%s" % field)
-	return {
-		"ok": true,
-		"data": profile,
-	}
+	if not _template["ok"]:
+		return _failure(_template["error"])
+	var settings_result := _resolve_creation_settings(settings_override)
+	if not settings_result["ok"]:
+		return settings_result
+	var profile: Dictionary = _template["data"].duplicate(true)
+	profile["profile_id"] = profile_id
+	profile["profile_name"] = profile_name
+	profile["settings"] = settings_result["settings"]
+	return {"ok": true, "data": profile}
 
 
-func _resolve_creation_settings(
-		settings: Variant,
-		defaults_override: Variant = null
-) -> Dictionary:
-	var defaults: Variant = defaults_override
-	if defaults == null:
-		var metadata_result: Dictionary = _read_json(METADATA_OWNER_PATH)
-		if not metadata_result.get("ok", false):
-			return _failure(metadata_result.get("error", "设置合同读取失败。"))
-		defaults = metadata_result["data"].get("default_settings")
-	if not defaults is Dictionary:
-		return _failure("设置默认owner无效。")
-	var selected: Variant = defaults if settings == null else settings
-	if not selected is Dictionary:
-		return _failure("档案设置无效：必须是完整对象。")
-	var normalized: Dictionary = selected.duplicate(true)
-	var settings_error: String = _validate_settings(normalized, defaults)
-	if not settings_error.is_empty():
-		return _failure("档案设置无效：%s" % settings_error)
-	normalized["window_resolution"] = [
-		int(normalized["window_resolution"][0]),
-		int(normalized["window_resolution"][1]),
-	]
-	return {"ok": true, "settings": normalized}
+func _resolve_creation_settings(settings: Variant) -> Dictionary:
+	if settings == null:
+		var result := SETTINGS_CONFIG.read()
+		if not result["ok"]:
+			return result
+		settings = result["data"]["default_settings"]
+	var error := SETTINGS_CONFIG.validate_settings(settings)
+	if not error.is_empty():
+		return _failure("档案设置无效：%s" % error)
+	return {"ok": true, "settings": settings.duplicate(true)}
 
 
 func _read_published_candidate(
@@ -1084,57 +1004,7 @@ func _read_published_candidate(
 	)
 	if not read_result.get("ok", false):
 		return _failure(read_result.get("error", "档案回读失败"))
-	var source: String = read_result["bytes"].get_string_from_utf8()
-	if STRICT_JSON.has_duplicate_object_keys(source):
-		return _failure("正式档案包含重复对象键")
-	var json: JSON = JSON.new()
-	var parse_error: Error = json.parse(source)
-	if parse_error != OK or not json.data is Dictionary:
-		return _failure("正式档案无法解析")
-	var validation: Dictionary = _validate_profile(
-		json.data,
-		file_name,
-		STRICT_JSON.has_integer_object_field_token(source, "revision"),
-		true,
-		_has_integer_resolution_tokens(source)
-	)
-	if validation.get("ok", false):
-		validation["bytes"] = read_result["bytes"]
-	return validation
-
-
-func _has_integer_resolution_tokens(source: String) -> bool:
-	return (
-		STRICT_JSON.has_nested_integer_array_item_token(
-			source,
-			"settings",
-			"window_resolution",
-			0
-		)
-		and STRICT_JSON.has_nested_integer_array_item_token(
-			source,
-			"settings",
-			"window_resolution",
-			1
-		)
-	)
-
-
-func _read_json(path: String) -> Dictionary:
-	var file: FileAccess = FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return _failure("无法读取正式合同：%s" % path)
-	var source: String = file.get_as_text()
-	if STRICT_JSON.has_duplicate_object_keys(source):
-		return _failure("正式合同包含重复对象键：%s" % path)
-	var json: JSON = JSON.new()
-	var parse_error: Error = json.parse(source)
-	if parse_error != OK or not json.data is Dictionary:
-		return _failure("正式合同JSON错误：%s" % path)
-	return {
-		"ok": true,
-		"data": json.data,
-	}
+	return _decode_profile(read_result["bytes"], file_name)
 
 
 func _ensure_profiles_directory() -> String:
@@ -1156,12 +1026,6 @@ func _is_profile_id(profile_id: String) -> bool:
 		if not (codepoint in range(48, 58) or codepoint in range(97, 103)):
 			return false
 	return true
-
-
-func _copy_value(value: Variant) -> Variant:
-	if value is Dictionary or value is Array:
-		return value.duplicate(true)
-	return value
 
 
 func _failure(error: String) -> Dictionary:

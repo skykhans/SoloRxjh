@@ -6,172 +6,18 @@ static func has_duplicate_object_keys(source: String) -> bool:
 	return _scan_value(source, cursor)
 
 
-static func has_integer_object_field_token(source: String, field_name: String) -> bool:
-	var cursor: Dictionary = {"index": 0}
+# Godot parses JSON numbers as floats. Restore only integer tokens, at any depth.
+static func parse(source: String) -> Dictionary:
+	var json := JSON.new()
+	if json.parse(source) != OK:
+		return {"ok": false, "error": "JSON错误：%s" % json.get_error_message()}
+	var cursor := {"index": 0, "value": json.data}
+	if _scan_value(source, cursor):
+		return {"ok": false, "error": cursor.get("error", "JSON格式无效")}
 	_skip_whitespace(source, cursor)
-	if not _consume_if(source, cursor, 0x7B):
-		return false
-	_skip_whitespace(source, cursor)
-	if _consume_if(source, cursor, 0x7D):
-		return false
-	while cursor["index"] < source.length():
-		_skip_whitespace(source, cursor)
-		if cursor["index"] >= source.length() or source.unicode_at(cursor["index"]) != 0x22:
-			return false
-		var key_result: Dictionary = _read_string(source, cursor)
-		if key_result.is_empty():
-			return false
-		_skip_whitespace(source, cursor)
-		if not _consume_if(source, cursor, 0x3A):
-			return false
-		_skip_whitespace(source, cursor)
-		if key_result["value"] == field_name:
-			var token_start: int = cursor["index"]
-			while cursor["index"] < source.length():
-				var codepoint: int = source.unicode_at(cursor["index"])
-				if (
-					codepoint in [0x20, 0x09, 0x0A, 0x0D, 0x2C, 0x7D]
-				):
-					break
-				cursor["index"] += 1
-			return _is_integer_token(source.substr(token_start, cursor["index"] - token_start))
-		if _scan_value(source, cursor):
-			return false
-		_skip_whitespace(source, cursor)
-		if _consume_if(source, cursor, 0x7D):
-			return false
-		if not _consume_if(source, cursor, 0x2C):
-			return false
-	return false
-
-
-static func has_integer_array_item_token(
-		source: String,
-		object_field_name: String,
-		item_index: int
-) -> bool:
-	return _has_integer_array_item_token(source, object_field_name, "", item_index)
-
-
-static func has_nested_integer_array_item_token(
-		source: String,
-		parent_field_name: String,
-		object_field_name: String,
-		item_index: int
-) -> bool:
-	return _has_integer_array_item_token(
-		source,
-		object_field_name,
-		parent_field_name,
-		item_index
-	)
-
-
-static func _has_integer_array_item_token(
-		source: String,
-		object_field_name: String,
-		parent_field_name: String,
-		item_index: int
-) -> bool:
-	if item_index < 0:
-		return false
-	var cursor: Dictionary = {"index": 0}
-	_skip_whitespace(source, cursor)
-	if not _consume_if(source, cursor, 0x7B):
-		return false
-	_skip_whitespace(source, cursor)
-	if _consume_if(source, cursor, 0x7D):
-		return false
-	while cursor["index"] < source.length():
-		_skip_whitespace(source, cursor)
-		if cursor["index"] >= source.length() or source.unicode_at(cursor["index"]) != 0x22:
-			return false
-		var key_result: Dictionary = _read_string(source, cursor)
-		if key_result.is_empty():
-			return false
-		_skip_whitespace(source, cursor)
-		if not _consume_if(source, cursor, 0x3A):
-			return false
-		_skip_whitespace(source, cursor)
-		var target_cursor: Dictionary = {}
-		if not parent_field_name.is_empty():
-			if key_result["value"] != parent_field_name:
-				if _scan_value(source, cursor):
-					return false
-				_skip_whitespace(source, cursor)
-				if _consume_if(source, cursor, 0x7D):
-					return false
-				if not _consume_if(source, cursor, 0x2C):
-					return false
-				continue
-			if not _consume_if(source, cursor, 0x7B):
-				return false
-			var nested_cursor: Dictionary = {"index": cursor["index"]}
-			_skip_whitespace(source, nested_cursor)
-			if _consume_if(source, nested_cursor, 0x7D):
-				return false
-			while nested_cursor["index"] < source.length():
-				_skip_whitespace(source, nested_cursor)
-				if (
-					nested_cursor["index"] >= source.length()
-					or source.unicode_at(nested_cursor["index"]) != 0x22
-				):
-					return false
-				var nested_key: Dictionary = _read_string(source, nested_cursor)
-				if nested_key.is_empty():
-					return false
-				_skip_whitespace(source, nested_cursor)
-				if not _consume_if(source, nested_cursor, 0x3A):
-					return false
-				_skip_whitespace(source, nested_cursor)
-				if nested_key["value"] == object_field_name:
-					target_cursor = nested_cursor
-					break
-				if _scan_value(source, nested_cursor):
-					return false
-				_skip_whitespace(source, nested_cursor)
-				if _consume_if(source, nested_cursor, 0x7D):
-					return false
-				if not _consume_if(source, nested_cursor, 0x2C):
-					return false
-			if target_cursor.is_empty():
-				return false
-			cursor = target_cursor
-		elif key_result["value"] != object_field_name:
-			if _scan_value(source, cursor):
-				return false
-			_skip_whitespace(source, cursor)
-			if _consume_if(source, cursor, 0x7D):
-				return false
-			if not _consume_if(source, cursor, 0x2C):
-				return false
-			continue
-		if not _consume_if(source, cursor, 0x5B):
-			return false
-		for index: int in range(item_index + 1):
-			_skip_whitespace(source, cursor)
-			if cursor["index"] >= source.length():
-				return false
-			var token_start: int = cursor["index"]
-			while cursor["index"] < source.length():
-				var codepoint: int = source.unicode_at(cursor["index"])
-				if codepoint in [0x20, 0x09, 0x0A, 0x0D, 0x2C, 0x5D]:
-					break
-				cursor["index"] += 1
-			if index == item_index:
-				return _is_integer_token(
-					source.substr(token_start, cursor["index"] - token_start)
-				)
-			if index < item_index:
-				_skip_whitespace(source, cursor)
-				if (
-					cursor["index"] >= source.length()
-					or source.unicode_at(cursor["index"]) != 0x2C
-				):
-					return false
-				cursor["index"] += 1
-		return false
-	return false
+	if cursor["index"] != source.length():
+		return {"ok": false, "error": "JSON末尾包含额外内容"}
+	return {"ok": true, "data": cursor["value"]}
 
 
 static func _scan_value(source: String, cursor: Dictionary) -> bool:
@@ -180,8 +26,12 @@ static func _scan_value(source: String, cursor: Dictionary) -> bool:
 		return false
 	var codepoint: int = source.unicode_at(cursor["index"])
 	if codepoint == 0x7B:
+		if cursor.has("value") and not cursor["value"] is Dictionary:
+			return true
 		return _scan_object(source, cursor)
 	if codepoint == 0x5B:
+		if cursor.has("value") and not cursor["value"] is Array:
+			return true
 		return _scan_array(source, cursor)
 	if codepoint == 0x22:
 		return not _skip_string(source, cursor)
@@ -189,6 +39,8 @@ static func _scan_value(source: String, cursor: Dictionary) -> bool:
 
 
 static func _scan_object(source: String, cursor: Dictionary) -> bool:
+	var decoding := cursor.has("value")
+	var object: Dictionary = cursor["value"] if decoding else {}
 	cursor["index"] += 1
 	_skip_whitespace(source, cursor)
 	if _consume_if(source, cursor, 0x7D):
@@ -203,29 +55,51 @@ static func _scan_object(source: String, cursor: Dictionary) -> bool:
 			return true
 		var key: String = key_result["value"]
 		if seen_keys.has(key):
+			cursor["error"] = "JSON包含重复对象键"
 			return true
 		seen_keys[key] = true
 		_skip_whitespace(source, cursor)
 		if not _consume_if(source, cursor, 0x3A):
 			return false
+		if decoding:
+			if not object.has(key):
+				return true
+			cursor["value"] = object[key]
 		if _scan_value(source, cursor):
 			return true
+		if decoding:
+			object[key] = cursor["value"]
+			cursor["value"] = object
 		_skip_whitespace(source, cursor)
 		if _consume_if(source, cursor, 0x7D):
 			return false
 		if not _consume_if(source, cursor, 0x2C):
 			return false
+		_skip_whitespace(source, cursor)
+		if decoding and _consume_if(source, cursor, 0x7D):
+			return true
 	return false
 
 
 static func _scan_array(source: String, cursor: Dictionary) -> bool:
+	var decoding := cursor.has("value")
+	var items: Array = cursor["value"] if decoding else []
+	var index := 0
 	cursor["index"] += 1
 	_skip_whitespace(source, cursor)
 	if _consume_if(source, cursor, 0x5D):
 		return false
 	while cursor["index"] < source.length():
+		if decoding:
+			if index >= items.size():
+				return true
+			cursor["value"] = items[index]
 		if _scan_value(source, cursor):
 			return true
+		if decoding:
+			items[index] = cursor["value"]
+			index += 1
+			cursor["value"] = items
 		_skip_whitespace(source, cursor)
 		if _consume_if(source, cursor, 0x5D):
 			return false
@@ -235,6 +109,7 @@ static func _scan_array(source: String, cursor: Dictionary) -> bool:
 
 
 static func _scan_primitive(source: String, cursor: Dictionary) -> bool:
+	var start: int = cursor["index"]
 	while cursor["index"] < source.length():
 		var codepoint: int = source.unicode_at(cursor["index"])
 		if (
@@ -246,6 +121,17 @@ static func _scan_primitive(source: String, cursor: Dictionary) -> bool:
 		):
 			break
 		cursor["index"] += 1
+	if cursor.get("value") is float:
+		var token := source.substr(start, cursor["index"] - start)
+		if _is_integer_token(token):
+			if token.trim_prefix("-").length() > 16 or absi(token.to_int()) > 9007199254740991:
+				cursor["error"] = "JSON整数超出安全范围"
+				return true
+			cursor["value"] = token.to_int()
+		elif not token.contains(".") and not token.contains("e") and not token.contains("E"):
+			return true
+		elif not is_finite(cursor["value"]):
+			return true
 	return false
 
 

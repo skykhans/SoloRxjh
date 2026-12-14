@@ -1,7 +1,7 @@
 extends Control
 
 signal practice_requested
-signal city_requested(profile_name: String)
+signal city_requested(profile_name: String, identity: Dictionary)
 signal quit_requested
 signal session_settings_changed(settings: Dictionary)
 
@@ -184,7 +184,7 @@ func _build_layout() -> void:
 	content.add_child(actions)
 	var city_button := _make_button("泫勃派预览", true)
 	city_button.name = "CityButton"
-	city_button.pressed.connect(city_requested.emit.bind(""))
+	city_button.pressed.connect(city_requested.emit.bind("", {}))
 	actions.add_child(city_button)
 	var practice_button := _make_button("演练场", false)
 	practice_button.name = "PracticeButton"
@@ -475,7 +475,10 @@ func _on_settings_pressed() -> void:
 	_settings_profile_revision = 0
 	_settings_dialog.dialog_text = "应用后立即作用于本次会话；之后新建的档案会保存这些设置。"
 	if _confirmed_settings.is_empty():
-		_confirmed_settings = _read_default_settings()
+		_confirmed_settings = SettingsRuntime.default_settings()
+		if _confirmed_settings.is_empty():
+			show_settings_error("无法读取本次会话设置默认值。")
+			return
 	_settings_values = _confirmed_settings.duplicate(true)
 	_populate_settings_dialog()
 	_settings_dialog.popup_centered(Vector2i(620, 580))
@@ -494,26 +497,6 @@ func _on_profile_settings_pressed(
 	_settings_values = settings.duplicate(true)
 	_populate_settings_dialog()
 	_settings_dialog.popup_centered(Vector2i(620, 580))
-
-
-func _read_default_settings() -> Dictionary:
-	var file: FileAccess = FileAccess.open(
-		"res://docs/contracts/档案元数据与设置.v1.json",
-		FileAccess.READ
-	)
-	if file == null:
-		return {}
-	var parsed: JSON = JSON.new()
-	if parsed.parse(file.get_as_text()) != OK or not parsed.data is Dictionary:
-		file.close()
-		return {}
-	file.close()
-	var settings: Dictionary = parsed.data.get("default_settings", {}).duplicate(true)
-	settings["window_resolution"] = [
-		int(settings["window_resolution"][0]),
-		int(settings["window_resolution"][1]),
-	]
-	return settings
 
 
 func _populate_settings_dialog() -> void:
@@ -780,17 +763,21 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	text.add_child(title)
 
 	var detail: Label = Label.new()
+	var read_only: bool = profile.get("read_only", false)
+	var editable: bool = _all_profiles_valid and profile.get("valid", false) and not read_only
 	detail.text = (
 		"修订 %d" % profile["revision"]
 		if profile.get("valid", false)
 		else profile.get("error", "档案不可用")
 	)
+	if read_only and profile["valid"]:
+		detail.text = "旧版只读 · %s · 仅预览角色" % profile["selected_identity"]["name"]
 	detail.add_theme_font_size_override("font_size", 14)
 	detail.add_theme_color_override("font_color", COLOR_MUTED)
 	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	text.add_child(detail)
 
-	var load_button := _make_button("载入", true)
+	var load_button := _make_button("预览" if read_only else "载入", true)
 	load_button.name = "LoadProfileButton"
 	load_button.custom_minimum_size = Vector2(82.0, 46.0)
 	load_button.disabled = not _all_profiles_valid or not profile.get("valid", false)
@@ -803,8 +790,8 @@ func _make_profile_row(profile: Dictionary) -> Control:
 
 	var rename_button: Button = _make_button("改名", false)
 	rename_button.custom_minimum_size = Vector2(82.0, 46.0)
-	rename_button.disabled = not profile.get("valid", false) or not _all_profiles_valid
-	if profile.get("valid", false):
+	rename_button.disabled = not editable
+	if editable:
 		rename_button.pressed.connect(
 			_on_rename_pressed.bind(
 				profile["profile_id"],
@@ -816,8 +803,8 @@ func _make_profile_row(profile: Dictionary) -> Control:
 
 	var settings_button: Button = _make_button("设置", false)
 	settings_button.custom_minimum_size = Vector2(82.0, 46.0)
-	settings_button.disabled = not profile.get("valid", false) or not _all_profiles_valid
-	if profile.get("valid", false):
+	settings_button.disabled = not editable
+	if editable:
 		settings_button.pressed.connect(
 			_on_profile_settings_pressed.bind(
 				profile["profile_id"],
@@ -830,8 +817,8 @@ func _make_profile_row(profile: Dictionary) -> Control:
 
 	var delete_button: Button = _make_button("删除", false)
 	delete_button.custom_minimum_size = Vector2(82.0, 46.0)
-	delete_button.disabled = not profile.get("valid", false) or not _all_profiles_valid
-	if profile.get("valid", false):
+	delete_button.disabled = not editable
+	if editable:
 		delete_button.pressed.connect(
 			_on_delete_pressed.bind(
 				profile["profile_id"],
@@ -901,7 +888,7 @@ func _on_load_pressed(profile_id: String, revision: int) -> void:
 			if profile["profile_id"] != profile_id or profile["revision"] != revision:
 				continue
 			if _apply_settings(profile["data"]["settings"]):
-				city_requested.emit(profile["profile_name"])
+				city_requested.emit(profile["profile_name"], profile["selected_identity"])
 			return
 	show_settings_error("档案已变更或无法验证，请重新选择。")
 	_refresh_profiles(true)

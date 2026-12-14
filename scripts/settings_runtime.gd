@@ -1,7 +1,7 @@
 class_name SettingsRuntime
 extends RefCounted
 
-const SETTINGS_OWNER_PATH: String = "res://docs/contracts/档案元数据与设置.v1.json"
+const CONFIG := preload("res://scripts/settings_config.gd")
 const POSITIONAL_SHADOW_ATLAS_SETTING: String = "rendering/lights_and_shadows/positional_shadow/atlas_size"
 const POSITIONAL_SHADOW_ATLAS_BITS_SETTING: String = "rendering/lights_and_shadows/positional_shadow/atlas_16_bits"
 const DIRECTIONAL_SHADOW_ATLAS_SETTING: String = "rendering/lights_and_shadows/directional_shadow/size"
@@ -27,22 +27,10 @@ var _initialized: bool = false
 var _has_confirmed_state: bool = false
 var _last_error: String = ""
 
+
 static func default_settings() -> Dictionary:
-	var file: FileAccess = FileAccess.open(SETTINGS_OWNER_PATH, FileAccess.READ)
-	if file == null:
-		return {}
-	var parsed: JSON = JSON.new()
-	if parsed.parse(file.get_as_text()) != OK or not parsed.data is Dictionary:
-		file.close()
-		return {}
-	file.close()
-	var settings: Dictionary = parsed.data.get("default_settings", {}).duplicate(true)
-	if settings.get("window_resolution") is Array:
-		settings["window_resolution"] = [
-			int(settings["window_resolution"][0]),
-			int(settings["window_resolution"][1]),
-		]
-	return settings
+	var result := CONFIG.read()
+	return result["data"]["default_settings"] if result["ok"] else {}
 
 
 func apply(
@@ -50,9 +38,9 @@ func apply(
 	viewport: Viewport,
 	validate_display_capability: bool = true
 ) -> Dictionary:
-	var validation_error: String = _validate_settings(settings)
+	var validation_error: String = CONFIG.validate_settings(settings)
 	if not validation_error.is_empty():
-		return _failure(validation_error)
+		return _failure("设置无效：%s" % validation_error)
 	if viewport == null:
 		return _failure("缺少当前渲染视口。")
 	var bus_error: String = _ensure_audio_buses()
@@ -110,49 +98,6 @@ func revert_applied(viewport: Viewport) -> void:
 		_restore_confirmed_state(viewport)
 	else:
 		_restore_original_state(viewport)
-
-
-func _validate_settings(settings: Dictionary) -> String:
-	var file: FileAccess = FileAccess.open(SETTINGS_OWNER_PATH, FileAccess.READ)
-	if file == null:
-		return "无法读取设置合同。"
-	var parsed: JSON = JSON.new()
-	var parse_error: Error = parsed.parse(file.get_as_text())
-	file.close()
-	if parse_error != OK or not parsed.data is Dictionary:
-		return "设置合同格式无效。"
-	var defaults: Dictionary = parsed.data.get("default_settings", {})
-	if defaults.is_empty() or settings.size() != defaults.size():
-		return "设置必须完整包含合同规定的九个字段。"
-	for key: String in defaults:
-		if not settings.has(key):
-			return "设置缺少字段：%s" % key
-	for key: String in ["master_volume", "music_volume", "sfx_volume", "ui_volume"]:
-		if not _is_number_in_range(settings[key], 0.0, 1.0):
-			return "音量范围无效：%s" % key
-	if not _is_number_in_range(settings["camera_distance"], 3.0, 12.0):
-		return "镜头距离必须在3到12米之间。"
-	if not settings["window_mode"] in ["windowed", "borderless_fullscreen"]:
-		return "窗口模式无效。"
-	if not settings["window_resolution"] is Array or settings["window_resolution"].size() != 2:
-		return "窗口分辨率无效。"
-	var resolution: Array = settings["window_resolution"]
-	if typeof(resolution[0]) != TYPE_INT or typeof(resolution[1]) != TYPE_INT:
-		return "窗口分辨率必须使用整数尺寸。"
-	if resolution not in [[1280, 720], [1600, 900], [1920, 1080], [2560, 1440]]:
-		return "窗口分辨率不在支持列表中。"
-	if not settings["graphics_preset"] in ["low", "medium", "high"]:
-		return "画质预设无效。"
-	if typeof(settings["vsync_enabled"]) != TYPE_BOOL:
-		return "垂直同步设置无效。"
-	return ""
-
-
-func _is_number_in_range(value: Variant, minimum: float, maximum: float) -> bool:
-	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
-		return false
-	var numeric_value: float = float(value)
-	return is_finite(numeric_value) and numeric_value >= minimum and numeric_value <= maximum
 
 
 func _ensure_audio_buses() -> String:
@@ -243,52 +188,21 @@ func _apply_audio(settings: Dictionary) -> void:
 
 
 func _apply_graphics(settings: Dictionary, viewport: Viewport) -> String:
-	var contract_file: FileAccess = FileAccess.open(SETTINGS_OWNER_PATH, FileAccess.READ)
-	if contract_file == null:
-		return "无法读取画质预设合同。"
-	var parsed: JSON = JSON.new()
-	if parsed.parse(contract_file.get_as_text()) != OK or not parsed.data is Dictionary:
-		contract_file.close()
-		return "画质预设合同格式无效。"
-	contract_file.close()
-	var presets: Array = parsed.data.get("graphics_presets", [])
-	for preset: Dictionary in presets:
-		if preset.get("id") != settings["graphics_preset"]:
+	var result := CONFIG.read()
+	if not result["ok"]:
+		return result["error"]
+	for preset: Dictionary in result["data"]["graphics_presets"]:
+		if preset["id"] != settings["graphics_preset"]:
 			continue
-		var msaa: Viewport.MSAA = Viewport.MSAA_DISABLED
-		match preset.get("msaa_3d"):
-			"2x":
-				msaa = Viewport.MSAA_2X
-			"4x":
-				msaa = Viewport.MSAA_4X
-		var graphics_state: Dictionary = _capture_graphics_state(viewport)
-		graphics_state["msaa_3d"] = msaa
-		graphics_state["positional_shadow_atlas_size"] = int(
-			preset.get("positional_shadow_atlas_size", 0)
-		)
-		graphics_state["positional_shadow_project_size"] = int(
-			preset.get("positional_shadow_atlas_size", 0)
-		)
-		graphics_state["directional_shadow_atlas_size"] = int(
-			preset.get("directional_shadow_atlas_size", 0)
-		)
-		graphics_state["directional_shadow_max_distance"] = float(
-			preset.get("directional_shadow_max_distance_m", 0.0)
-		)
-		graphics_state["mesh_lod_threshold"] = float(
-			preset.get("mesh_lod_threshold_px", 0.0)
-		)
-		graphics_state["mesh_lod_project_threshold"] = float(
-			preset.get("mesh_lod_threshold_px", 0.0)
-		)
-		if (
-			graphics_state["positional_shadow_atlas_size"] <= 0
-			or graphics_state["directional_shadow_atlas_size"] <= 0
-			or graphics_state["directional_shadow_max_distance"] <= 0.0
-			or graphics_state["mesh_lod_threshold"] <= 0.0
-		):
-			return "画质预设缺少有效的阴影或LOD参数。"
-		_apply_graphics_state(graphics_state, viewport)
+		var state := _capture_graphics_state(viewport)
+		state["msaa_3d"] = CONFIG.MSAA[preset["msaa_3d"]]
+		state["positional_shadow_atlas_size"] = preset["positional_shadow_atlas_size"]
+		state["positional_shadow_project_size"] = preset["positional_shadow_atlas_size"]
+		state["directional_shadow_atlas_size"] = preset["directional_shadow_atlas_size"]
+		state["directional_shadow_max_distance"] = float(preset["directional_shadow_max_distance_m"])
+		state["mesh_lod_threshold"] = float(preset["mesh_lod_threshold_px"])
+		state["mesh_lod_project_threshold"] = state["mesh_lod_threshold"]
+		_apply_graphics_state(state, viewport)
 		return ""
 	return "画质预设未登记：%s" % settings["graphics_preset"]
 

@@ -15,6 +15,7 @@ const ACCENT := Color("#a9d7bd")
 const PANEL := Color("#14211fdc")
 
 var profile_name: String
+var preview_identity: Dictionary
 var _overlay: PanelContainer
 var _overlay_title: Label
 var _overlay_body: RichTextLabel
@@ -34,6 +35,11 @@ func _ready() -> void:
 	ui_theme.default_font_size = 16
 	theme = ui_theme
 	_build_scene()
+	if not preview_identity.is_empty():
+		_open_character_preview()
+		if _preview != null:
+			_preview.select_identity(preview_identity)
+			_character_status.text = "只读 · %s  |  仅展示初始配置" % preview_identity["name"]
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -43,7 +49,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if get_viewport().gui_get_focus_owner() is LineEdit:
 		return
-	for action: String in ["character", "inventory", "skills"]:
+	for action: String in ["character", "inventory", "skills", "quests"]:
 		if event.is_action_pressed("open_" + action):
 			_on_action(action)
 			get_viewport().set_input_as_handled()
@@ -205,7 +211,7 @@ func _build_hud() -> void:
 	var chat := _panel(Vector2(24, -150), Vector2(430, 122))
 	chat.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	chat.name = "ChatPanel"
-	var chat_text := _label("泫勃派城区\n按 C 试配角色，按 B 查看初装，按 K 查看初始武学。\n预览不会保存进度。", 14, MUTED)
+	var chat_text := _label("泫勃派城区\nC 试配角色    B 初装    K 武学    T 任务\n预览不会保存进度。", 14, MUTED)
 	chat_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	chat.add_child(chat_text)
 
@@ -308,14 +314,12 @@ func _on_action(action: String) -> void:
 			_open_panel("世界地图", "[color=#a9d7bd]泫勃派[/color] · 当前所在\n\n当前可见：泫勃派城区。此处为安全据点。\n\n区域切换会在地图内容制作并接入后开放。")
 		"character":
 			_open_character_preview()
-		"inventory", "skills":
+		"inventory", "skills", "quests":
 			if _preview == null or _preview.selection.is_empty():
 				_open_character_preview()
 				return
-			var title := "背包预览" if action == "inventory" else "武学预览"
-			_open_panel(title, _preview.panel_text(action))
-		"quests":
-			_open_panel("任务", "当前没有已接入的正式任务。")
+			var titles := {"inventory": "背包预览", "skills": "武学预览", "quests": "任务预览"}
+			_open_panel(titles[action], _preview.panel_text(action))
 		"official_shop":
 			_open_panel("泫勃派补给商", "官方商店商品与价格配置尚未接入。\n不会展示虚构库存或余额。")
 		"market":

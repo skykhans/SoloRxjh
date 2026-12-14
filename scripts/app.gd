@@ -4,7 +4,10 @@ const REQUIRED_ENGINE_HASH: String = "ed1daf0bf001b61586d9930840f2f1394092c079"
 const CONFIG_DIRECTORY: String = "res://assets/config"
 const RESOURCE_MANIFEST_PATH: String = "res://assets/config/resources.json"
 const CONFIG_LOADER: Script = preload("res://scripts/config_loader.gd")
-const STRICT_JSON: Script = preload("res://scripts/strict_json.gd")
+const RULES_MANIFEST := preload("res://scripts/rules_manifest.gd")
+const CHARACTER_CATALOG := preload("res://scripts/character_template_catalog.gd")
+const SETTINGS_CONFIG := preload("res://scripts/settings_config.gd")
+const ARCHIVE_REPOSITORY := preload("res://scripts/archive_repository.gd")
 const ARCHIVE_MENU: Script = preload("res://scripts/archive_menu.gd")
 const SETTINGS_RUNTIME: Script = preload("res://scripts/settings_runtime.gd")
 const XUANBO_CITY: PackedScene = preload("res://scenes/xuanbo_city.tscn")
@@ -16,6 +19,7 @@ var _active_scene: Node
 var _pause_dialog: ConfirmationDialog
 var _settings_runtime: RefCounted
 var _session_settings: Dictionary = {}
+var _editor_rules: Dictionary
 
 enum AppState {
 	LOADING,
@@ -35,6 +39,13 @@ func _ready() -> void:
 	if not engine_error.is_empty():
 		_fail(engine_error)
 		return
+
+	if OS.has_feature("editor"):
+		var inventory := RULES_MANIFEST.editor_inventory()
+		if not inventory["ok"]:
+			_fail(inventory["error"])
+			return
+		_editor_rules = inventory["payload"]
 
 	var config_error: String = validate_runtime_config()
 	if not config_error.is_empty():
@@ -176,27 +187,23 @@ static func validate_runtime_config(config_dir: String = CONFIG_DIRECTORY) -> St
 	if config_paths.is_empty():
 		return "没有正式 JSON 配置文件：%s" % config_dir
 
+	var validators := {
+		ARCHIVE_REPOSITORY.CONFIG_PATH: ARCHIVE_REPOSITORY.validate_config,
+		CHARACTER_CATALOG.CONFIG_PATH: CHARACTER_CATALOG.validate_config,
+		CHARACTER_CATALOG.TEMPLATE_PATH: CHARACTER_CATALOG.validate_templates,
+		CHARACTER_CATALOG.STORY_PATH: CHARACTER_CATALOG.validate_story,
+		SETTINGS_CONFIG.PATH: SETTINGS_CONFIG.validate_config,
+	}
+	if config_dir == CONFIG_DIRECTORY:
+		for path: String in validators:
+			if not config_paths.has(path):
+				return "缺少正式 JSON 配置：%s" % path
 	for config_path: String in config_paths:
-		var file: FileAccess = FileAccess.open(config_path, FileAccess.READ)
-		if file == null:
-			return "无法读取正式 JSON 配置：%s（%s）" % [
-				config_path,
-				error_string(FileAccess.get_open_error()),
-			]
-
-		var source: String = file.get_as_text()
-		if STRICT_JSON.has_duplicate_object_keys(source):
-			return "正式 JSON 配置包含重复对象键：%s" % config_path
-		var parsed: JSON = JSON.new()
-		var parse_error: Error = parsed.parse(source)
-		if parse_error != OK:
-			return "正式 JSON 配置格式错误：%s:%d %s" % [
-				config_path,
-				parsed.get_error_line(),
-				parsed.get_error_message(),
-			]
-		if not parsed.data is Dictionary:
-			return "正式 JSON 配置根节点必须是对象：%s" % config_path
+		var result: Dictionary = CONFIG_LOADER.read_object(
+			config_path, validators.get(config_path, Callable())
+		)
+		if not result["ok"]:
+			return result["error"]
 
 	return ""
 
@@ -277,11 +284,12 @@ func _on_pause_visibility_changed() -> void:
 	get_tree().paused = _pause_dialog.visible
 
 
-func _enter_xuanbo_city(profile_name: String) -> void:
+func _enter_xuanbo_city(profile_name: String, identity: Dictionary) -> void:
 	if app_state != AppState.MAIN_MENU:
 		return
 	var city := XUANBO_CITY.instantiate()
 	city.profile_name = profile_name
+	city.preview_identity = identity
 	city.settings_requested.connect(_open_world_settings)
 	_enter_scene(city)
 
@@ -295,6 +303,13 @@ func _enter_training_yard() -> void:
 
 
 func _enter_scene(scene: Node) -> void:
+	if OS.has_feature("editor"):
+		var error := RULES_MANIFEST.check_editor_files(_editor_rules)
+		if not error.is_empty():
+			scene.free()
+			_archive_menu.hide()
+			_fail(error)
+			return
 	_active_scene = scene
 	scene.exit_requested.connect(_return_to_archive_menu)
 	_archive_menu.hide()

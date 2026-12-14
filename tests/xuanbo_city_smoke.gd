@@ -45,14 +45,14 @@ func _run() -> void:
 		if not _require(edge != null and edge.emission_enabled, "人物武器刃口特效材质缺失。"):
 			return
 	root.size = Vector2i(1280, 720)
-	_press("open_character")
+	_press("open_quests")
 	await process_frame
 	await process_frame
 	var preview = city.get("_preview")
 	if not _require(
 		preview != null and preview.visible and overlay.visible
 			and root.get_visible_rect().encloses(overlay.get_global_rect()),
-		"角色试配面板未正确显示。%s %s %s %s" % [
+		"未试配时任务入口没有打开角色试配。%s %s %s %s" % [
 			city.get("_overlay_title").text, city.get("_overlay_body").text,
 			overlay.get_global_rect(), root.get_visible_rect()
 		]
@@ -99,10 +99,30 @@ func _run() -> void:
 		_press("open_skills")
 		var skills: String = city.get("_overlay_body").text
 		if not _require(
-			skills.contains("1 阶") and (id != "physician" or (skills.contains("凝息弹") and skills.contains("运气疗伤"))),
+			skills.contains("1 阶") and skills.contains("消耗内力") and skills.contains("冷却")
+				and (id != "sword" or skills.contains("消耗内力 3    距离 2.2 米    冷却 0.8 秒"))
+				and (id != "physician" or (
+					skills.contains("凝息弹") and skills.contains("运气疗伤")
+					and skills.contains("消耗内力 6    距离 15.0 米    冷却 3.0 秒")
+				)),
 			"初始武学不符：%s" % id
 		):
 			return
+		_press("open_quests")
+		var quests: String = city.get("_overlay_body").text
+		if not _require(
+			city.get("_overlay_title").text == "任务预览" and quests.contains("向曹斌报到")
+				and quests.count("进行中") == 1 and quests.count("后开放") == 4
+				and quests.contains("80 经验    3 两    2 份金创药（小）")
+				and quests.contains("Q005  寒石古道    交付 Q004 后开放")
+				and quests.contains("500 经验    25 两    3 份金创药（小）"),
+			"初始主线预览不符：%s %s" % [id, quests]
+		):
+			return
+	await process_frame
+	await process_frame
+	if not _require(root.get_visible_rect().encloses(overlay.get_global_rect()), "任务预览超出视口。"):
+		return
 	city.call("_on_action", "market")
 	if not _require(
 		overlay.visible and str(city.get("_overlay_title").text) == "交易市场",

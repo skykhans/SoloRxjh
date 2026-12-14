@@ -68,9 +68,14 @@ func _initialize() -> void:
 	var first: Dictionary = repository.create_profile("ß甲")
 	if not _require(first.get("ok", false), "First profile creation failed: %s" % first):
 		return
+	if not _check_empty_profile(repository, first["profile"]):
+		return
 	if not _require(
 		first["profile"]["data"].size() == 75
+			and first["profile"]["data"]["revision"] is int
 			and first["profile"]["data"]["revision"] == 1
+			and first["profile"]["data"]["settlement_next_id"] is int
+			and first["profile"]["data"]["settlement_next_id"] == 0
 			and first["profile"]["data"]["settings"]["master_volume"] == 0.7
 			and first["profile"]["data"]["characters"].is_empty()
 			and first["profile"]["data"]["worlds"].is_empty(),
@@ -479,6 +484,62 @@ func _initialize() -> void:
 
 	print("P2 empty profile lifecycle smoke test passed.")
 	quit(0)
+
+
+func _check_empty_profile(repository: RefCounted, profile: Dictionary) -> bool:
+	var schema: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
+		"res://docs/contracts/新空档案.schema.json"
+	))
+	var validator := preload("res://scripts/json_schema_validator.gd").new()
+	var data: Dictionary = profile["data"]
+	var result := validator.validate(data, schema)
+	if not _require(result["ok"], "Published profile violates the original schema: %s" % result):
+		return false
+	var defaults := data.duplicate(true)
+	for field: String in ["profile_id", "profile_name", "settings"]:
+		defaults.erase(field)
+	if not _require(ARCHIVE_REPOSITORY.validate_config(defaults).is_empty(), "Initial values differ."):
+		return false
+	for field: String in schema["required"]:
+		var missing := data.duplicate()
+		missing.erase(field)
+		missing["unknown_events"] = []
+		if not _require(
+			not repository._validate_profile(missing, profile["file_name"])["ok"],
+			"An unknown field replaced %s." % field
+		):
+			return false
+		var invalid := data.duplicate()
+		invalid[field] = true
+		if not _require(
+			not repository._validate_profile(invalid, profile["file_name"])["ok"],
+			"Invalid profile field accepted: %s" % field
+		):
+			return false
+		if defaults.has(field):
+			var altered := defaults.duplicate()
+			altered[field] = true
+			if not _require(
+				not ARCHIVE_REPOSITORY.validate_config(altered).is_empty(),
+				"Invalid initial value accepted: %s" % field
+			):
+				return false
+	var existing := data.duplicate()
+	existing["settlement_next_id"] = 0.0
+	if not _require(
+		validator.validate(existing, schema)["ok"]
+		and repository._validate_profile(existing, profile["file_name"])["ok"],
+		"Existing numeric zero counters no longer match the schema."
+	):
+		return false
+	var candidate: Dictionary = repository._build_empty_profile(data["profile_id"], data["profile_name"])
+	candidate["data"]["characters"].append({})
+	candidate["data"]["worlds"]["unexpected"] = {}
+	return _require(
+		not repository._validate_profile(candidate["data"], profile["file_name"])["ok"]
+		and repository._validate_profile(data, profile["file_name"])["ok"],
+		"A candidate changed the shared initial profile."
+	)
 
 
 func _require(condition: bool, message: String) -> bool:

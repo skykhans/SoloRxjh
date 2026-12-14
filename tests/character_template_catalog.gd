@@ -20,6 +20,9 @@ const CLASS_IDS: Array[String] = [
 
 
 func _initialize() -> void:
+	if not _check_creation_config():
+		quit(1)
+		return
 	var source: String = FileAccess.get_file_as_string(
 		"res://docs/contracts/角色初始模板.v1.json"
 	)
@@ -49,6 +52,24 @@ func _initialize() -> void:
 	):
 		quit(1)
 		return
+
+	var prefilled: Dictionary = document.duplicate(true)
+	prefilled["initial_state_profile"]["inventory"]["slots"].append({"slot_index": 0})
+	var missing_growth: Dictionary = document.duplicate(true)
+	missing_growth["initial_instance_profiles"]["ordinary_initial_equipment"].erase("awakening_stage")
+	var altered_growth: Dictionary = document.duplicate(true)
+	altered_growth["initial_instance_profiles"]["hero_sealed_equipment"]["enhancement"] = 0.5
+	var locked_ability: Dictionary = document.duplicate(true)
+	locked_ability["active_ability_definitions"][0]["adopted_phases"][0]["minimum_level"] = 2
+	var missing_cost: Dictionary = document.duplicate(true)
+	missing_cost["active_ability_definitions"][0]["adopted_phases"][0].erase("mana_cost")
+	for invalid: Dictionary in [prefilled, missing_growth, altered_growth, locked_ability, missing_cost]:
+		if not _require(
+			not CATALOG.validate_document(invalid)["ok"],
+			"Invalid initial inventory, equipment growth or ability phase was accepted."
+		):
+			quit(1)
+			return
 
 	var missing_class: Dictionary = document.duplicate(true)
 	missing_class["templates"].pop_back()
@@ -96,7 +117,7 @@ func _initialize() -> void:
 		FileAccess.get_file_as_string("res://docs/contracts/世界图谱.v1.json")
 	)
 	if not _require(
-		CATALOG._has_valid_birth_anchor_in_document(world_graph, "story_workcamp_start"),
+		not CATALOG._birth_location(world_graph, "story_workcamp_start").is_empty(),
 		"The adopted birth anchor did not resolve to a valid world position."
 	):
 		quit(1)
@@ -311,6 +332,49 @@ func _initialize() -> void:
 
 	print("Character template catalog checks passed.")
 	quit(0)
+
+
+func _check_creation_config() -> bool:
+	var result: Dictionary = CATALOG.CONFIG_LOADER.read_object(CATALOG.CONFIG_PATH, CATALOG.validate_config)
+	if not _require(result["ok"], "Invalid creation config: %s" % result.get("error", "")):
+		return false
+	var config: Dictionary = result["data"]
+	var growth: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
+		"res://docs/contracts/职业基础成长.v1.json"
+	))
+	var appearance: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
+		"res://docs/contracts/角色身份与外观.v1.json"
+	))
+	if not _require(
+		config["max_stamina"] == growth["common"]["max_stamina"]
+		and config["classes"].size() == growth["classes"].size(), "Growth registry mismatch."
+	):
+		return false
+	for entry: Dictionary in growth["classes"]:
+		var actual: Dictionary = config["classes"][entry["class_id"]]
+		if not _require(actual["name"] == entry["name"], "Class name mismatch."):
+			return false
+		for key: String in actual["base"]:
+			if not _require(actual["base"][key] == entry["base"][key], "Base stat mismatch: %s" % key):
+				return false
+	for field: String in config["options"]:
+		var choices := {}
+		for choice: Dictionary in appearance[field]:
+			choices[choice["id"]] = choice["name"]
+		if not _require(config["options"][field] == choices, "Appearance mismatch: %s" % field):
+			return false
+	var missing := config.duplicate(true)
+	missing["classes"].erase("sword")
+	var fractional := config.duplicate(true)
+	fractional["classes"]["blade"]["base"]["attack"] = 8.0
+	var unknown := config.duplicate(true)
+	unknown["options"]["skin_tones"]["unknown"] = "浅瓷"
+	var blank := config.duplicate(true)
+	blank["options"]["hairstyles"]["high_knot"] = " "
+	for invalid: Dictionary in [missing, fractional, unknown, blank]:
+		if not _require(not CATALOG.validate_config(invalid).is_empty(), "Invalid creation data accepted."):
+			return false
+	return true
 
 
 func _require(condition: bool, message: String) -> bool:

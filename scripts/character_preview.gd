@@ -11,6 +11,7 @@ var _name_input: LineEdit
 var _details: Label
 var _feedback: Label
 var _form: GridContainer
+var _quest_text: String
 var selection: Dictionary = {}
 
 
@@ -50,6 +51,19 @@ func configure() -> Dictionary:
 	add_child(apply)
 	_refresh()
 	return {"ok": true}
+
+
+func select_identity(identity: Dictionary) -> void:
+	_name_input.text = identity["name"]
+	for field: String in _choices:
+		var value: String = identity["class_id"] if field == "class_id" else identity["appearance"][field]
+		var option: OptionButton = _choices[field]
+		for index: int in option.item_count:
+			if option.get_item_metadata(index) == value:
+				option.select(index)
+				break
+	_refresh()
+	_apply()
 
 
 func _add_field(caption: String, control: Control) -> void:
@@ -104,13 +118,45 @@ func _apply() -> void:
 
 
 func panel_text(action: String) -> String:
+	if action == "quests":
+		if _quest_text.is_empty():
+			_quest_text = _initial_quests()
+		return _quest_text
 	var entry: Dictionary = _catalog["classes"][selection["class_id"]]
 	var template: Dictionary = entry["template"]
 	if action == "skills":
-		return _skills(template)
+		var skills := PackedStringArray()
+		for learned: Dictionary in template["learned_active_phases"]:
+			var ability: Dictionary = _catalog["abilities"][learned["ability_id"]]
+			var phase: Dictionary = ability["adopted_phases"][0]
+			skills.append("[color=#ecc698]%s（%d 阶）[/color]\n消耗内力 %d    距离 %.1f 米    冷却 %.1f 秒" % [
+				ability["name"], learned["phase"], phase["mana_cost"],
+				phase["range_mm"] / 1000.0, float(phase["cooldown_steps"]) / Engine.physics_ticks_per_second,
+			])
+		return "\n\n".join(skills)
 	var lines := PackedStringArray([_gear(template), "初始银两    %d" % template["silver"]])
 	for grant: Dictionary in template["bag_grants"]:
 		lines.append("%s    × %d" % [_catalog["items"][grant["item_id"]]["name"], grant["quantity"]])
+	return "\n\n".join(lines)
+
+
+func _initial_quests() -> String:
+	var quests: Array = _catalog["quests"]
+	var titles := ["杂役与残剑", "挥剑有所得", "自己的修行路", "云溪谷", "寒石古道"]
+	var lines := PackedStringArray()
+	for index: int in range(quests.size()):
+		var quest: Variant = quests[index]
+		var id: String = quest["quest_id"]
+		if index == 0:
+			lines.append("[color=#ecc698]%s  %s    进行中 · 第 1 步[/color]\n前往工棚向曹斌报到，随后到工具架取剑、去东侧山涧认主。" % [id, titles[index]])
+			continue
+		var previous: String = quests[index - 1]["quest_id"]
+		var rewards := PackedStringArray()
+		for key: String in ["reward_xp", "reward_silver", "reward_hp_potions"]:
+			if quest[key] > 0:
+				var units := {"reward_xp": "经验", "reward_silver": "两", "reward_hp_potions": "份金创药（小）"}
+				rewards.append("%d %s" % [quest[key], units[key]])
+		lines.append("%s  %s    交付 %s 后开放\n%s" % [id, titles[index], previous, "    ".join(rewards)])
 	return "\n\n".join(lines)
 
 

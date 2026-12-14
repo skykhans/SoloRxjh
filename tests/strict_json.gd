@@ -28,54 +28,27 @@ func _initialize() -> void:
 			"A unique-key JSON document was rejected."
 		):
 			return
-	for document: String in [
-		"{\"revision\":1,\"settings\":{\"value\":1.0}}",
-		"{\"nested\":{\"revision\":1.0},\"revision\":-12}",
+	var parsed: Dictionary = STRICT_JSON.parse(
+		'{"revision":-12,"nested":{"revision":1.0,"text":"42","values":[1,2e0,true,null,9007199254740991]}}'
+	)
+	if not _require(parsed["ok"], "Mixed JSON numbers could not be decoded."):
+		return
+	var nested: Dictionary = parsed["data"]["nested"]
+	var values: Array = nested["values"]
+	if not _require(
+		parsed["data"]["revision"] is int and parsed["data"]["revision"] == -12
+		and nested["revision"] is float and nested["text"] == "42"
+		and values[0] is int and values[1] is float and values[2] is bool and values[3] == null
+		and values[4] is int and values[4] == 9007199254740991,
+		"Integer tokens, exponents or nested values lost their original types."
+	):
+		return
+	for invalid: String in duplicate_documents + [
+		'{"a":[],"a":1}', '[9007199254740992]', '[-9007199254740992]',
+		'[1,]', '{"k":0,}', '[01]', '[1e999]', '{"a":1} []',
 	]:
-		if not _require(
-			STRICT_JSON.has_integer_object_field_token(document, "revision"),
-			"An integer top-level field token was rejected."
-		):
+		if not _require(not STRICT_JSON.parse(invalid)["ok"], "Invalid JSON accepted: " + invalid):
 			return
-	for document: String in [
-		"{\"revision\":1.0}",
-		"{\"revision\":1e0}",
-		"{\"revision\":true}",
-		"{\"nested\":{\"revision\":1}}",
-	]:
-		if not _require(
-			not STRICT_JSON.has_integer_object_field_token(document, "revision"),
-			"A non-integer or nested field token was accepted."
-		):
-			return
-	for index: int in range(2):
-		if not _require(
-			STRICT_JSON.has_nested_integer_array_item_token(
-				"{\"settings\":{\"window_resolution\":[1600,900],\"other\":[1.0]}}",
-				"settings",
-				"window_resolution",
-				index
-			),
-			"A valid integer array item token was rejected."
-		):
-			return
-	for invalid_resolution: Array in [
-		["{\"settings\":{\"window_resolution\":[1600.0,900]}}", 0],
-		["{\"settings\":{\"window_resolution\":[1600,900e0]}}", 1],
-		["{\"outer\":{\"settings\":{\"window_resolution\":[1600,900]}}}", 1],
-		["{\"settings\":{\"window_resolution\":[1600]}}", 1],
-	]:
-		if not _require(
-			not STRICT_JSON.has_nested_integer_array_item_token(
-				invalid_resolution[0],
-				"settings",
-				"window_resolution",
-				invalid_resolution[1]
-			),
-			"A non-integer, nested, or missing array item token was accepted."
-		):
-			return
-
 	print("Strict JSON duplicate-key checks passed.")
 	quit(0)
 

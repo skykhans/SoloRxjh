@@ -2,6 +2,7 @@ extends SceneTree
 
 const APP_SCRIPT: Script = preload("res://scripts/app.gd")
 const CONFIG_LOADER: Script = preload("res://scripts/config_loader.gd")
+const RULES := preload("res://scripts/rules_manifest.gd")
 const REQUIRED_INPUT_ACTIONS: PackedStringArray = [
 	"move_forward",
 	"move_left",
@@ -116,13 +117,9 @@ func _initialize() -> void:
 				return
 
 	var config_error: String = APP_SCRIPT.validate_runtime_config()
-	if config_error.is_empty():
-		print("P1_CONFIG_STATUS=valid")
-	elif config_error.contains("正式 JSON 配置"):
-		print("P1_CONFIG_STATUS=missing")
-	else:
-		_fail("Unexpected runtime configuration result: %s" % config_error)
+	if not _require(config_error.is_empty(), "Invalid runtime configuration: %s" % config_error):
 		return
+	print("P1_CONFIG_STATUS=valid")
 
 	var missing_directory_error: String = APP_SCRIPT.validate_runtime_config(
 		"res://tests/fixtures/p1-missing-config"
@@ -198,8 +195,76 @@ func _initialize() -> void:
 		"Non-object JSON configuration was accepted: %s" % root_error
 	):
 		return
+	if not _check_rules():
+		return
 	print("P1 runtime probe passed.")
 	quit(0)
+
+
+func _check_rules() -> bool:
+	var contract: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
+		"res://docs/contracts/规则清单.v1.json"
+	))
+	var vector: Dictionary = contract["normative_vector"]
+	var source: String = vector["canonical_utf8"]
+	var decoded := RULES.decode(source)
+	if not _require(
+		decoded.get("rules_hash") == vector["rules_hash"],
+		"Rules manifest canonical digest mismatch: %s" % decoded
+	):
+		return false
+	for invalid: String in [
+		source.replace('"manifest_version":1', '"manifest_version":1.0'),
+		source.replace('"protocol_version":1', '"protocol_version":1e0'),
+		source.replace('"engine_version":', '"engine_version":"4.7.2","engine_version":'),
+		source.replace("rules_artifact", "config"), source.replace("4.7.2", "4.7.1"),
+		source.replace("res://scripts/gameplay/rules.gd", "res://rules_manifest.json"),
+		source.replace("res://scripts/gameplay", "user://scripts"),
+		source.replace("scripts/gameplay", "scripts/.."),
+		source.replace("scripts/gameplay", "scripts/%2e"),
+		source.replace("scripts/gameplay", "Scripts"),
+		source.replace("scripts/gameplay", "scripts//test"),
+	]:
+		if not _require(not RULES.decode(invalid)["ok"], "Invalid rules manifest accepted."):
+			return false
+	var inventory := RULES.editor_inventory()
+	if not _require(inventory["ok"], "Cannot enumerate editor files: %s" % inventory):
+		return false
+	var payload: Dictionary = inventory["payload"]
+	var paths := []
+	for item: Dictionary in payload["files"]:
+		paths.append(item["path"])
+		if not _require(item["sha256"] == FileAccess.get_sha256(item["path"]), "File SHA mismatch."):
+			return false
+	if not _require(
+		paths.has("res://project.godot") and paths.has("res://assets/config/resources.json")
+		and paths.has("res://assets/config/character_creation.json")
+		and paths.has("res://assets/config/character_templates.json")
+		and paths.has("res://assets/config/story_start.json")
+		and paths.has("res://assets/config/empty_profile.json")
+		and paths.has("res://assets/config/settings.json")
+		and paths.has("res://assets/shaders/training_yard_ground.gdshader")
+		and paths.has("res://scripts/character_creation_grants.gd")
+		and paths.has("res://scripts/gameplay/xuanbo_city.gd") and paths.has("res://scenes/main.tscn")
+		and RULES.decode(JSON.stringify(payload))["ok"] and RULES.check_editor_files(payload).is_empty(),
+		"Editor rules files missing or changed."
+	):
+		return false
+	var changed := payload.duplicate(true)
+	changed["files"][0]["sha256"] = "0".repeat(64)
+	var missing := payload.duplicate(true)
+	missing["files"].pop_back()
+	var duplicate := payload.duplicate(true)
+	duplicate["files"].append(duplicate["files"].back())
+	var reversed := payload.duplicate(true)
+	reversed["files"].reverse()
+	return _require(
+		RULES.check_editor_files(changed).contains(paths[0])
+		and RULES.check_editor_files(missing).contains(paths.back())
+		and not RULES.decode(JSON.stringify(duplicate))["ok"]
+		and not RULES.decode(JSON.stringify(reversed))["ok"],
+		"Editor file mismatch, duplicate or incorrect ordering accepted."
+	)
 
 
 func _require(condition: bool, message: String) -> bool:

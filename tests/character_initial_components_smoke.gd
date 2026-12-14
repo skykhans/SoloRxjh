@@ -1,6 +1,7 @@
 extends SceneTree
 
 const CATALOG: Script = preload("res://scripts/character_template_catalog.gd")
+const INITIAL_STATE: Script = preload("res://scripts/character_initial_state.gd")
 const JSON_SCHEMA_VALIDATOR: Script = preload("res://scripts/json_schema_validator.gd")
 
 
@@ -30,6 +31,26 @@ func _initialize() -> void:
 	var template_training_state: Dictionary = template["initial_state_profile"][
 		"training_gate_buffs"
 	]
+	var registry: Dictionary = template["initial_state_profile"]["advancement_quest_initialization"]
+	var refs: Dictionary = result["quest_refs"]
+	var duplicate := registry.duplicate(true)
+	duplicate["owners"].append(registry["owners"][0])
+	var missing := registry.duplicate(true)
+	missing["owner_specific_initial_values"]["adv_05"].erase("book_stages")
+	var wrong_branch := registry.duplicate(true)
+	wrong_branch["owner_specific_initial_values"]["adv_08"]["branch_id_or_null"] = "chosen"
+	var awarded := registry.duplicate(true)
+	awarded["owner_specific_initial_values"]["adv_04"]["part_completion_receipts"].append("foreign")
+	var unregistered := registry.duplicate(true)
+	unregistered["owner_specific_initial_values"]["adv_01"] = {}
+	var redirected := registry.duplicate(true)
+	redirected["owner_specific_initial_refs"]["adv_01"]["pointer"] = "/missing"
+	for invalid: Dictionary in [duplicate, missing, wrong_branch, awarded, unregistered, redirected]:
+		if not _require(
+			not INITIAL_STATE._advancement_quests(invalid, refs)["ok"],
+			"Invalid advancement source, fields or prior progress were accepted."
+		):
+			return
 	if not _require(
 		template_training_state == copied_training_state,
 		"Resolved training state differs from its declared owner value."

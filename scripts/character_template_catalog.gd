@@ -1,6 +1,9 @@
 extends RefCounted
 
-const TEMPLATE_PATH: String = "res://docs/contracts/角色初始模板.v1.json"
+const CONFIG_LOADER := preload("res://scripts/config_loader.gd")
+const CONFIG_PATH := "res://assets/config/character_creation.json"
+const TEMPLATE_PATH: String = "res://assets/config/character_templates.json"
+const STORY_PATH := "res://assets/config/story_start.json"
 const CREATION_CONTRACT_PATH: String = "res://docs/contracts/角色创建.v1.json"
 const WORLD_GRAPH_PATH: String = "res://docs/contracts/世界图谱.v1.json"
 const STRICT_JSON: Script = preload("res://scripts/strict_json.gd")
@@ -67,64 +70,141 @@ const BIRTH_ANCHOR_ID: String = "story_workcamp_start"
 static func resolve(class_id: Variant) -> Dictionary:
 	if typeof(class_id) != TYPE_STRING or not IDENTITY_VALIDATOR.CLASS_IDS.has(class_id):
 		return _failure("Character class is not one of the fourteen supported identities.")
-	var document: Variant = _read_json_contract(TEMPLATE_PATH)
-	var validation: Dictionary = validate_document(document)
-	if not validation.get("ok", false):
-		return validation
-	for template: Dictionary in document["templates"]:
+	var result := CONFIG_LOADER.read_object(TEMPLATE_PATH, validate_templates)
+	if not result["ok"]:
+		return result
+	for template: Dictionary in result["data"]["templates"]:
 		if template["class_id"] == class_id:
-			return {"ok": true, "template": template.duplicate(true)}
+			return {"ok": true, "template": template}
 	return _failure("Character template is missing the requested class.")
 
 
-static func preview_catalog() -> Dictionary:
-	var document: Variant = _read_json_contract(TEMPLATE_PATH)
+static func grant_catalog() -> Dictionary:
+	var result := CONFIG_LOADER.read_object(TEMPLATE_PATH)
+	if not result["ok"]:
+		return result
+	var document: Dictionary = result["data"]
 	var validation := validate_document(document)
 	if not validation["ok"]:
 		return validation
-	var growth: Variant = _read_json_contract("res://docs/contracts/职业基础成长.v1.json")
-	var appearance: Variant = _read_json_contract("res://docs/contracts/角色身份与外观.v1.json")
-	if not growth is Dictionary or not growth.get("classes") is Array or not appearance is Dictionary:
-		return _failure("无法读取职业成长或外观配置。")
-	var classes: Dictionary = {}
-	for entry: Variant in growth["classes"]:
+	var growth := _creation_catalog(document["templates"])
+	if not growth["ok"]:
+		return growth
+	var state: Dictionary = document["initial_state_profile"]
+	var inventory := {
+		"inventory_revision": 0,
+		"loadouts": state["loadouts"],
+		"active_loadout_id": state["active_loadout_id"],
+		"gems": state["gems"],
+		"knight_bag": document["knight_bag_initialization"]["initial"],
+		"knight_bag_overweight_or_null": null,
+		"item_stacks": {}, "equipment_instances": {},
+	}
+	for field: String in ["inventory", "equipment_bag", "warehouse"]:
+		inventory[field] = {"expansion_level": 0, "slots": []}
+	return {
+		"ok": true, "classes": growth["classes"], "items": validation["items"],
+		"stamina": growth["stamina"], "location": validation["location"],
+		"state": state, "timers": document.get("timers_initialization"),
+		"profiles": document["initial_instance_profiles"], "inventory": inventory,
+	}
+
+
+static func validate_config(data: Dictionary) -> String:
+	if (
+		not _has_exact_keys(data, ["max_stamina", "classes", "options"])
+		or not data["max_stamina"] is int or data["max_stamina"] != 100
+		or not data["classes"] is Dictionary
+		or not _has_exact_keys(data["classes"], IDENTITY_VALIDATOR.CLASS_IDS)
+	):
+		return "职业列表或体力上限配置无效。"
+	for class_id: String in data["classes"]:
+		var entry: Variant = data["classes"][class_id]
 		if (
-			not entry is Dictionary or not IDENTITY_VALIDATOR.CLASS_IDS.has(entry.get("class_id"))
-			or classes.has(entry["class_id"]) or not _has_name(entry)
-			or not entry.get("base") is Dictionary
+			not entry is Dictionary or not _has_exact_keys(entry, ["name", "base"])
+			or not _has_name(entry) or not entry["base"] is Dictionary
+			or not _has_exact_keys(entry["base"], ["max_hp", "max_mana", "attack", "defense"])
 		):
-			return _failure("职业成长配置无效或重复。")
-		for field: String in ["max_hp", "max_mana", "attack", "defense"]:
-			var value: Variant = entry["base"].get(field)
-			if not _is_finite_number(value) or value <= 0 or value != floor(value):
-				return _failure("职业基础属性无效：%s" % field)
-		classes[entry["class_id"]] = {"name": entry["name"], "base": entry["base"]}
-	for template: Dictionary in document["templates"]:
-		if not classes.has(template["class_id"]):
-			return _failure("缺少职业成长配置：%s" % template["class_id"])
-		classes[template["class_id"]]["template"] = template
-	var options: Dictionary = {}
+			return "职业成长配置无效：%s" % class_id
+		for field: String in entry["base"]:
+			var value: Variant = entry["base"][field]
+			if not value is int or value <= 0:
+				return "职业基础属性无效：%s.%s" % [class_id, field]
 	var ids := {
 		"skin_tones": IDENTITY_VALIDATOR.SKIN_TONE_IDS,
 		"hairstyles": IDENTITY_VALIDATOR.HAIRSTYLE_IDS,
 		"outfit_palettes": IDENTITY_VALIDATOR.OUTFIT_PALETTE_IDS,
 	}
+	if not data["options"] is Dictionary or not _has_exact_keys(data["options"], ids.keys()):
+		return "外观分类无效。"
 	for field: String in ids:
-		var choices: Variant = appearance.get(field)
-		if not choices is Array or choices.size() != ids[field].size():
-			return _failure("外观选项数量无效：%s" % field)
-		options[field] = {}
-		for choice: Variant in choices:
-			if (
-				not choice is Dictionary or not ids[field].has(choice.get("id"))
-				or options[field].has(choice["id"]) or not _has_name(choice)
-			):
-				return _failure("外观选项无效：%s" % field)
-			options[field][choice["id"]] = choice["name"]
+		var choices: Variant = data["options"][field]
+		if not choices is Dictionary or not _has_exact_keys(choices, ids[field]):
+			return "外观选项无效：%s" % field
+		for label: Variant in choices.values():
+			if not label is String or label.strip_edges().is_empty():
+				return "外观选项名称无效：%s" % field
+	return ""
+
+
+static func _creation_catalog(templates: Array) -> Dictionary:
+	var result := CONFIG_LOADER.read_object(CONFIG_PATH, validate_config)
+	if not result["ok"]:
+		return result
+	var config: Dictionary = result["data"]
+	for template: Dictionary in templates:
+		config["classes"][template["class_id"]]["template"] = template
 	return {
-		"ok": true, "classes": classes, "options": options,
-		"items": validation["items"], "abilities": validation["abilities"],
+		"ok": true, "classes": config["classes"], "options": config["options"],
+		"stamina": config["max_stamina"],
 	}
+
+
+static func preview_catalog() -> Dictionary:
+	var source := CONFIG_LOADER.read_object(TEMPLATE_PATH)
+	if not source["ok"]:
+		return source
+	var document: Dictionary = source["data"]
+	var validation := _validate_registry(document)
+	if not validation["ok"]:
+		return validation
+	var story := CONFIG_LOADER.read_object(STORY_PATH, validate_story)
+	if not story["ok"]:
+		return story
+	var result := _creation_catalog(document["templates"])
+	if result["ok"]:
+		result["quests"] = story["data"]["quests"]
+		result["items"] = validation["items"]
+		result["abilities"] = validation["abilities"]
+	return result
+
+
+static func validate_story(data: Dictionary) -> String:
+	var quests: Variant = data.get("quests")
+	var initial: Variant = data.get("new_character_initial")
+	if (
+		data.size() != 2 or not quests is Array or quests.size() != 5
+		or not initial is Dictionary or initial.get("story_stage") != "report"
+		or not initial.has_all(["component_version", "journey", "adventure", "sect"])
+	):
+		return "初始主线配置无效。"
+	for index: int in quests.size():
+		var quest: Variant = quests[index]
+		if not quest is Dictionary or quest.get("quest_id") != "Q%03d" % (index + 1):
+			return "主线任务顺序有误。"
+		if index == 0:
+			if (
+				not quest.has("prerequisite") or quest["prerequisite"] != null
+				or quest.get("steps") != ["report_to_cao", "take_story_sword", "bind_at_ravine"]
+			):
+				return "报到任务步骤有误。"
+			continue
+		if quest.get("prerequisite") != "Q%03d delivered" % index:
+			return "主线任务前置条件有误。"
+		for key: String in ["reward_xp", "reward_silver", "reward_hp_potions"]:
+			if not quest.get(key) is int or quest[key] < 0:
+				return "主线任务奖励有误。"
+	return ""
 
 
 static func _has_name(entry: Dictionary) -> bool:
@@ -148,10 +228,12 @@ static func resolve_initial_components() -> Dictionary:
 			if not validation_error.is_empty()
 			else "Character initial component source bindings are invalid."
 		)
-	return {
-		"ok": true,
-		"components": components,
-	}
+	var quest_refs := {}
+	for binding: Dictionary in contract["registered_initial_components"]["bindings"]:
+		var field: String = binding["character_field"]
+		if field.begins_with("character.quests."):
+			quest_refs[field.trim_prefix("character.quests.")] = binding["initial_value_ref"]
+	return {"ok": true, "components": components, "quest_refs": quest_refs}
 
 
 static func validate_document(
@@ -160,22 +242,37 @@ static func validate_document(
 ) -> Dictionary:
 	if not document is Dictionary:
 		return _failure("Character template contract root must be an object.")
+	var registry := _validate_registry(document)
+	if not registry["ok"]:
+		return registry
 	var world: Variant = world_graph_override
 	if world == null:
 		world = _read_json_contract(WORLD_GRAPH_PATH)
+	var location := _birth_location(world, BIRTH_ANCHOR_ID)
+	if (
+		not _validate_location_state_ref(document, world) or location.is_empty()
+		or not _validate_initial_component_bindings()
+	):
+		return _failure("Character location or initial component source bindings are invalid.")
+	registry["location"] = location
+	return registry
+
+
+static func validate_templates(document: Dictionary) -> String:
+	return _validate_registry(document).get("error", "")
+
+
+static func _validate_registry(document: Dictionary) -> Dictionary:
 	if (
 		not document.get("templates") is Array
 		or document["templates"].size() != IDENTITY_VALIDATOR.CLASS_IDS.size()
-		or not document.get("items") is Array
+		or not document.get("items") is Array or document["items"].size() != 17
 		or not document.get("initial_state_profile") is Dictionary
 		or not document.get("equipment_layout_profile") is Dictionary
-		or not document.get("basic_attack_profiles") is Array
-		or not document.get("active_ability_definitions") is Array
-		or not _validate_location_state_ref(document, world)
-		or not _has_valid_birth_anchor_in_document(world, BIRTH_ANCHOR_ID)
-		or not _validate_initial_component_bindings()
+		or not document.get("basic_attack_profiles") is Array or document["basic_attack_profiles"].size() != 14
+		or not document.get("active_ability_definitions") is Array or document["active_ability_definitions"].size() != 15
 	):
-		return _failure("Character template contract or initial component source bindings are invalid.")
+		return _failure("角色初始模板、物品或武学列表不完整。")
 
 	var items_by_id: Dictionary = {}
 	for item_value: Variant in document["items"]:
@@ -212,6 +309,7 @@ static func validate_document(
 			or typeof(ability_value.get("class_id")) != TYPE_STRING
 			or not IDENTITY_VALIDATOR.CLASS_IDS.has(ability_value["class_id"])
 			or not _is_exact_integer(ability_value.get("initial_phase"), 1)
+			or not _valid_starting_phase(ability_value.get("adopted_phases"))
 			or abilities_by_id.has(ability_value["ability_id"])
 		):
 			return _failure("Character template ability registry has an invalid or duplicate entry.")
@@ -237,6 +335,9 @@ static func validate_document(
 		for slot_id: String in EQUIPMENT_SLOTS:
 			if slots[slot_id] != null:
 				return _failure("Character template base equipment layout must be empty.")
+
+	if not _valid_grant_baseline(document):
+		return _failure("Starting inventory or equipment profiles are invalid.")
 
 	var seen_classes: Dictionary = {}
 	for template_value: Variant in document["templates"]:
@@ -268,6 +369,57 @@ static func validate_document(
 		if not seen_classes.has(class_id):
 			return _failure("Character template registry does not cover all fourteen classes.")
 	return {"ok": true, "items": items_by_id, "abilities": abilities_by_id}
+
+
+static func _valid_grant_baseline(document: Dictionary) -> bool:
+	var state: Dictionary = document["initial_state_profile"]
+	var knight: Variant = document.get("knight_bag_initialization")
+	var profiles: Variant = document.get("initial_instance_profiles")
+	if (
+		not _is_exact_integer(state.get("inventory_revision"), 0)
+		or not _is_exact_integer(state.get("warehouse_silver"), 0)
+		or state.get("loadouts") != document["equipment_layout_profile"]["sets"]
+		or state.get("active_loadout_id") != "primary"
+		or state.get("item_stacks") != {} or state.get("equipment_instances") != {}
+		or not state.get("gems") is Dictionary
+		or not _has_exact_keys(state["gems"], ["weapon", "body", "inner_armor", "glove_a", "glove_b", "boots"])
+		or not knight is Dictionary or knight.get("initial") != {"slots": []}
+		or not knight.has("overweight_initial") or knight["overweight_initial"] != null
+		or not profiles is Dictionary
+		or not _has_exact_keys(profiles, ["ordinary_initial_equipment", "hero_sealed_equipment"])
+	):
+		return false
+	for gem: Variant in state["gems"].values():
+		if gem != null:
+			return false
+	for field: String in ["inventory", "equipment_bag", "warehouse"]:
+		var bag: Variant = state.get(field)
+		if (
+			not bag is Dictionary or bag.size() != 2 or bag.get("slots") != []
+			or not _is_exact_integer(bag.get("expansion_level"), 0)
+		):
+			return false
+	for name: String in profiles:
+		var profile: Variant = profiles[name]
+		var hero := name == "hero_sealed_equipment"
+		if (
+			not profile is Dictionary or profile.size() != (11 if hero else 7)
+			or profile.get("synthesis_entries") != []
+			or not profile.has("element_attribute") or profile["element_attribute"] != null
+			or profile.get("true_equipment") != false or profile.get("merit_equipment") != false
+		):
+			return false
+		for field: String in ["enhancement", "awakening_stage", "evolution_tier"]:
+			if not _is_exact_integer(profile.get(field), 0):
+				return false
+		if hero and (
+			not _is_exact_integer(profile.get("exclusive_weapon_advancement_stage"), 0)
+			or not profile.has("four_divine_state") or profile["four_divine_state"] != null
+			or profile.get("jade_attributes") != []
+			or not profile.has("enhancement_boost") or profile["enhancement_boost"] != null
+		):
+			return false
+	return true
 
 
 static func _validate_location_state_ref(
@@ -343,6 +495,7 @@ static func _validate_template(
 		]
 		or not clothing is Dictionary
 		or clothing.get("slot") != "body"
+		or clothing.get("initial_instance_profile") != "ordinary_initial_equipment"
 		or not clothing.get("allowed_classes") is Array
 		or not clothing["allowed_classes"].has(class_id)
 	):
@@ -502,10 +655,17 @@ static func _resolve_contract_pointer(relative_path: String, pointer: String) ->
 	):
 		return _failure("Contract reference path must be project-relative.")
 	var normalized_path: String = relative_path.replace("\\", "/")
-	var path: String = "res://docs/contracts".path_join(normalized_path).simplify_path()
-	if not path.begins_with("res://docs/contracts/") or not FileAccess.file_exists(path):
-		return _failure("Referenced contract file does not exist.")
-	var data: Variant = _read_json_contract(path)
+	var data: Variant
+	if normalized_path == "角色初始模板.v1.json":
+		var source := CONFIG_LOADER.read_object(TEMPLATE_PATH)
+		if not source["ok"]:
+			return source
+		data = source["data"]
+	else:
+		var path: String = "res://docs/contracts".path_join(normalized_path).simplify_path()
+		if not path.begins_with("res://docs/contracts/") or not FileAccess.file_exists(path):
+			return _failure("Referenced contract file does not exist.")
+		data = _read_json_contract(path)
 	if data == null or (not pointer.is_empty() and not pointer.begins_with("/")):
 		return _failure("Referenced contract or JSON Pointer is invalid.")
 	if pointer.is_empty():
@@ -550,22 +710,19 @@ static func _is_array_index(value: String) -> bool:
 	return true
 
 
-static func _has_valid_birth_anchor_in_document(
-		world: Variant,
-		anchor_id: String
-) -> bool:
+static func _birth_location(world: Variant, anchor_id: String) -> Dictionary:
 	if (
 		not world is Dictionary
 		or not world.get("maps") is Array
 		or not world.get("anchors") is Array
 	):
-		return false
+		return {}
 	var matching_anchors: Array = world["anchors"].filter(
 		func(anchor: Variant) -> bool:
 			return anchor is Dictionary and anchor.get("anchor_id") == anchor_id
 	)
 	if matching_anchors.size() != 1:
-		return false
+		return {}
 	var anchor: Dictionary = matching_anchors[0]
 	var map_id: Variant = anchor.get("map_id")
 	var position: Variant = anchor.get("position_feet_m")
@@ -575,20 +732,20 @@ static func _has_valid_birth_anchor_in_document(
 		or position.size() != 3
 		or not _is_finite_number(anchor.get("yaw_radians"))
 	):
-		return false
+		return {}
 	for coordinate: Variant in position:
 		if not _is_finite_number(coordinate):
-			return false
+			return {}
 	var matching_maps: Array = world["maps"].filter(
 		func(map: Variant) -> bool:
 			return map is Dictionary and map.get("map_id") == map_id
 	)
 	if matching_maps.size() != 1:
-		return false
+		return {}
 	var map: Dictionary = matching_maps[0]
 	var x_bounds: Variant = map.get("x_bounds_m")
 	var z_bounds: Variant = map.get("z_bounds_m")
-	return (
+	if not (
 		x_bounds is Array
 		and x_bounds.size() == 2
 		and _is_finite_number(x_bounds[0])
@@ -601,13 +758,30 @@ static func _has_valid_birth_anchor_in_document(
 		and _is_finite_number(z_bounds[1])
 		and float(z_bounds[0]) <= float(position[2])
 		and float(position[2]) <= float(z_bounds[1])
-	)
+	):
+		return {}
+	return {"map_id": map_id, "position": position.duplicate(), "yaw": anchor["yaw_radians"]}
 
 
 static func _is_finite_number(value: Variant) -> bool:
 	if typeof(value) != TYPE_INT and typeof(value) != TYPE_FLOAT:
 		return false
 	return is_finite(float(value))
+
+
+static func _valid_starting_phase(phases: Variant) -> bool:
+	if not phases is Array or phases.size() != 1 or not phases[0] is Dictionary:
+		return false
+	var phase: Dictionary = phases[0]
+	for field: String in ["mana_cost", "range_mm", "cooldown_steps"]:
+		var value: Variant = phase.get(field)
+		if not _is_finite_number(value) or value < 0 or value != floor(value):
+			return false
+	return (
+		_is_exact_integer(phase.get("phase"), 1)
+		and _is_exact_integer(phase.get("minimum_level"), 1)
+		and _is_exact_integer(phase.get("minimum_rank"), 0)
+	)
 
 
 static func _validate_initial_abilities(

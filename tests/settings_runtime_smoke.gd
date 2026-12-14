@@ -1,6 +1,7 @@
 extends SceneTree
 
 const SETTINGS_RUNTIME: Script = preload("res://scripts/settings_runtime.gd")
+const CONFIG := preload("res://scripts/settings_config.gd")
 
 
 func _initialize() -> void:
@@ -10,8 +11,8 @@ func _initialize() -> void:
 func _run() -> void:
 	await process_frame
 	var runtime: RefCounted = SETTINGS_RUNTIME.new()
-	var defaults: Dictionary = _read_defaults()
-	if not _require(not defaults.is_empty(), "Could not read settings defaults."):
+	var defaults: Dictionary = SETTINGS_RUNTIME.default_settings()
+	if not _check_config(defaults):
 		return
 	var original_master_volume: float = AudioServer.get_bus_volume_linear(
 		AudioServer.get_bus_index("Master")
@@ -32,10 +33,6 @@ func _run() -> void:
 	var directional_light: DirectionalLight3D = DirectionalLight3D.new()
 	root.add_child(directional_light)
 	var original_shadow_distance: float = directional_light.directional_shadow_max_distance
-	defaults["window_resolution"] = [
-		int(defaults["window_resolution"][0]),
-		int(defaults["window_resolution"][1]),
-	]
 	var invalid: Dictionary = defaults.duplicate(true)
 	invalid["window_resolution"] = [1600.0, 900]
 	if not _require(
@@ -200,19 +197,30 @@ func _run() -> void:
 	quit(0)
 
 
-func _read_defaults() -> Dictionary:
-	var file: FileAccess = FileAccess.open(
-		"res://docs/contracts/档案元数据与设置.v1.json",
-		FileAccess.READ
-	)
-	if file == null:
-		return {}
-	var parsed: JSON = JSON.new()
-	if parsed.parse(file.get_as_text()) != OK or not parsed.data is Dictionary:
-		file.close()
-		return {}
-	file.close()
-	return parsed.data.get("default_settings", {})
+func _check_config(defaults: Dictionary) -> bool:
+	var source: Dictionary = CONFIG.LOADER.read_object("res://docs/contracts/档案元数据与设置.v1.json")
+	var result := CONFIG.read()
+	if not _require(source["ok"] and result["ok"], "Settings config or contract is unreadable."):
+		return false
+	var config: Dictionary = result["data"]
+	if not _require(
+		defaults == source["data"]["default_settings"]
+		and config["graphics_presets"] == source["data"]["graphics_presets"],
+		"Settings or graphics presets differ from the contract."
+	):
+		return false
+	var duplicate := config.duplicate(true)
+	duplicate["graphics_presets"][0]["id"] = "medium"
+	var invalid_msaa := config.duplicate(true)
+	invalid_msaa["graphics_presets"][2]["msaa_3d"] = "unknown"
+	var invalid_shadow := config.duplicate(true)
+	invalid_shadow["graphics_presets"][1]["directional_shadow_atlas_size"] = 2048.0
+	var missing := config.duplicate(true)
+	missing["default_settings"].erase("camera_distance")
+	for invalid: Dictionary in [duplicate, invalid_msaa, invalid_shadow, missing]:
+		if not _require(not CONFIG.validate_config(invalid).is_empty(), "Invalid settings config accepted."):
+			return false
+	return true
 
 
 func _require(condition: bool, message: String) -> bool:

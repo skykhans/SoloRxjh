@@ -1,9 +1,33 @@
 {
   "contract_version": 1,
-  "updated_on": "2026-11-14",
-  "status": "retained_component_mapping_not_implemented_not_whole_profile_schema",
+  "updated_on": "2026-12-14",
+  "status": "new_character_initial_and_preview_implemented_runtime_and_import_pending",
   "component_schema_file": "故事冒险门派进度.schema.json",
   "target_field": "character.quests.retained_story_adventure",
+  "new_character_initial": {
+    "component_version": 1,
+    "story_stage": "report",
+    "journey": {
+      "stage": "valley_hunt",
+      "kills": [0, 0],
+      "repeat_claimed": [0, 0]
+    },
+    "adventure": {
+      "boars_defeated": 0,
+      "wolves_defeated": 0,
+      "bamboo_harvested": 0,
+      "commissions_claimed": [false, false, false]
+    },
+    "sect": {
+      "sect_id": "liuli_sword_sect",
+      "rank": 0,
+      "available": 0,
+      "earned": 0,
+      "legacy_opening_spend": 0,
+      "new_exchange_spend": 0,
+      "commissions_claimed": [0, 0, 0]
+    }
+  },
   "single_authority": "story_stage and journey.stage derive Q001..Q005 states; do not also persist Q001..Q005 delivered/boss/gate booleans. Generic quest service reads this explicit adapter. Other quests remain separately keyed, never named Q001..Q005 duplicate.",
   "source_mapping": {
     "progress.stage": "story_stage",

@@ -13,27 +13,24 @@ const ALLOWED_RESOURCE_TYPES: PackedStringArray = [
 ]
 
 
-static func validate_manifest_file(manifest_path: String = MANIFEST_PATH) -> String:
-	var file: FileAccess = FileAccess.open(manifest_path, FileAccess.READ)
+static func read_object(path: String, validate: Callable = Callable()) -> Dictionary:
+	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
-		return "无法读取正式资源清单：%s（%s）" % [
-			manifest_path,
-			error_string(FileAccess.get_open_error()),
-		]
+		return {"ok": false, "error": "无法读取正式 JSON 配置：%s" % path}
+	var result: Dictionary = STRICT_JSON.parse(file.get_as_text())
+	if not result["ok"]:
+		return {"ok": false, "error": "正式 JSON 配置格式错误：%s（%s）" % [path, result["error"]]}
+	if not result["data"] is Dictionary:
+		return {"ok": false, "error": "正式 JSON 配置根节点必须是对象：%s" % path}
+	if validate.is_valid():
+		var error: String = validate.call(result["data"])
+		if not error.is_empty():
+			return {"ok": false, "error": "%s（%s）" % [error, path]}
+	return result
 
-	var source: String = file.get_as_text()
-	if STRICT_JSON.has_duplicate_object_keys(source):
-		return "正式资源清单包含重复对象键：%s" % manifest_path
-	var parsed: JSON = JSON.new()
-	var parse_error: Error = parsed.parse(source)
-	if parse_error != OK:
-		return "正式资源清单格式错误：%s:%d %s" % [
-			manifest_path,
-			parsed.get_error_line(),
-			parsed.get_error_message(),
-		]
 
-	return validate_manifest(parsed.data)
+static func validate_manifest_file(manifest_path: String = MANIFEST_PATH) -> String:
+	return read_object(manifest_path, validate_manifest).get("error", "")
 
 
 static func validate_manifest(value: Variant) -> String:
