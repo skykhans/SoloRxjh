@@ -41,6 +41,35 @@ func _run() -> void:
 	create_char_btn.pressed.emit()
 	await process_frame
 
+	var class_opt: OptionButton = menu.get("_create_char_class")
+	var body_opt: OptionButton = menu.get("_create_char_body")
+	if not _require(class_opt != null and class_opt.item_count == 14, "Expected all 14 classes in character creation dialog."):
+		return
+	for c_idx: int in range(class_opt.item_count):
+		var cid: String = str(class_opt.get_item_metadata(c_idx))
+		menu.call("_on_create_char_class_selected", c_idx)
+		if cid == "dongling_shennv":
+			if not _require(body_opt.selected == 1 and body_opt.disabled, "Dongling Shennv must lock female body."):
+				return
+		elif cid in ["lu_fenglang", "zhen_fengbai"]:
+			if not _require(body_opt.selected == 0 and body_opt.disabled, "Male-only hero class must lock male body."):
+				return
+		var b_val := "female" if cid == "dongling_shennv" else "male"
+		var test_pc := PlayableCharacter.create_new({
+			"character_id": "character:" + "%064x" % (c_idx + 1),
+			"name": "测试角色",
+			"class_id": cid,
+			"appearance": {
+				"body_type": b_val,
+				"skin_tone_id": "ivory",
+				"hairstyle_id": "high_knot",
+				"outfit_palette_id": "indigo",
+			},
+			"created_at_utc": "2026-12-14T00:00:00Z",
+		})
+		if not _require(test_pc.get("ok", false), "PlayableCharacter.create_new failed for %s" % cid):
+			return
+	menu.call("_on_create_char_class_selected", 0)
 	menu.get("_create_char_name").text = "清风剑客"
 	var body_type: OptionButton = menu.get("_create_char_body")
 	var portrait: TextureRect = menu.get("_create_char_portrait")
@@ -353,6 +382,26 @@ func _run() -> void:
 	if not _require(pc.equipment["cape"] == "cape_xuanming", "Failed to equip Xuanming Cape."):
 		return
 
+	# 6i. Test gathering, crafting, and Training Gate trial
+	pc.add_item("gather_iron_ore", 3)
+	var stones_before_craft := pc.get_item_quantity("material_enhance_stone")
+	world.call("_on_craft_recipe", "craft_enhance_stone")
+	if not _require(pc.get_item_quantity("material_enhance_stone") == stones_before_craft + 1, "Crafting enhance stone failed."):
+		return
+	world.call("_travel_to_map", "training_trial")
+	await process_frame
+	if not _require(world.get("_current_map_id") == "training_trial", "Failed to enter Training Gate."):
+		return
+	var trial_monsters: Array = world.get("_monsters")
+	var tm_body: CharacterBody3D = trial_monsters[0]["body"]
+	player.global_position = tm_body.global_position + Vector3(0.0, 0.0, 1.8)
+	while trial_monsters[0]["hp"] > 0:
+		world.set("_attack_cd", 0.0)
+		world.call("_perform_normal_attack")
+	world.call("_travel_to_map", "boss_sanctum")
+	if not _require(pc.training_gate_best_kills >= 1, "Training Gate best kills was not recorded."):
+		return
+
 	# 6g. Join sect, accept daily practice, redeem sect reward, and check 1280x720 sect panel
 	world.call("_on_sect_join", "琉璃剑宗")
 	if not _require(pc.sect["joined"] and pc.sect["name"] == "琉璃剑宗" and pc.sect["contribution"] == 50, "Joining sect failed."):
@@ -379,6 +428,71 @@ func _run() -> void:
 	):
 		return
 
+	# 6j. Unlock spirit pet, toggle riding, and verify stat bonus & node visibility
+	var atk_before_pet: int = pc.effective_stats()["attack"]
+	world.call("_on_pet_unlock")
+	if not _require(
+		pc.spirit_pet["unlocked"] and pc.spirit_pet["active"] and pc.effective_stats()["attack"] == atk_before_pet + 6,
+		"Unlocking spirit pet failed."
+	):
+		return
+	var pet_node: Node3D = world.get("_pet_node")
+	if not _require(pet_node != null and pet_node.visible, "SpiritPet 3D node not visible after unlock."):
+		return
+	world.call("_on_pet_ride")
+	if not _require(pc.spirit_pet["riding"], "Pet riding toggle failed."):
+		return
+
+	# 6k. Verify codex kills, best hit damage, claim boss slayer achievement, and 1280x720 codex panel
+	if not _require(
+		pc.best_hit_damage > 0 and int(pc.codex_kills.get("玄冥魔将", 0)) >= 1,
+		"Codex kills or best_hit_damage not recorded."
+	):
+		return
+	var diamonds_before_ach := pc.get_item_quantity("stone_diamond")
+	world.call("_on_achievement_claim", "ach_boss_slayer")
+	if not _require(
+		"ach_boss_slayer" in pc.claimed_achievements and pc.get_item_quantity("stone_diamond") == diamonds_before_ach + 1,
+		"Claiming ach_boss_slayer achievement failed."
+	):
+		return
+	ui.open_panel("codex", pc)
+	await process_frame
+	if not _require(modal_panel.visible and root.get_visible_rect().encloses(modal_panel.get_global_rect()), "Codex panel overflowed 1280x720."):
+		return
+	ui.close_panel()
+
+	# 6m. Test in-game chat submission and live settings hot-reload
+	ui.call("_on_chat_submitted", "你好江湖")
+	var log_lbl: RichTextLabel = ui.get("_log_label")
+	if not _require(log_lbl != null and log_lbl.text.contains("[世界] 清风剑客：你好江湖"), "In-game chat message did not appear in log."):
+		return
+	var hot_settings: Dictionary = app.get("_session_settings").duplicate(true)
+	hot_settings["camera_distance"] = 10.5
+	menu.session_settings_changed.emit(hot_settings)
+	if not _require(is_equal_approx(world.camera_distance, 10.5), "In-game settings hot-reload did not update camera_distance."):
+		return
+
+	# 6l. Test enhance seal/transfer, weapon true promotion, and rank 5 ascension
+	world.call("_on_seal_enhance")
+	if not _require(pc.stored_enhance_level == 1 and pc.equipment_enhance["weapon"] == 0, "Sealing weapon enhance failed."):
+		return
+	world.call("_on_apply_enhance")
+	if not _require(pc.stored_enhance_level == 0 and pc.equipment_enhance["weapon"] == 1, "Applying sealed enhance failed."):
+		return
+	pc.add_item("material_enhance_stone", 2)
+	world.call("_on_promote_weapon_true")
+	if not _require(
+		pc.equipment["weapon"] == "weapon_sword_true_xuanming" and pc.equipment_sockets["weapon"] == ["stone_diamond"],
+		"True weapon promotion failed or lost sockets."
+	):
+		return
+	pc.grant_xp(1000)
+	pc.grant_merit(100)
+	world.call("_on_advance_higher_rank")
+	if not _require(pc.rank == 5 and pc.skill_4.get("id") == "ascended_lawful_r5", "Rank 5 advancement failed."):
+		return
+
 	# 7. Save, exit to archive menu, and reload from disk in a fresh repository
 	var save_res: Dictionary = world.call("_save_progress", true)
 	if not _require(save_res.get("ok", false), "Saving playable progress failed: %s" % save_res):
@@ -403,21 +517,26 @@ func _run() -> void:
 		not reloaded_profile["read_only"]
 			and reloaded_ps["level"] == saved_level
 			and reloaded_ps["silver"] == saved_silver
-			and reloaded_ps["equipment"]["weapon"] == "weapon_sword_xuanming"
+			and reloaded_ps["equipment"]["weapon"] == "weapon_sword_true_xuanming"
 			and reloaded_ps["equipment"]["necklace"] == "necklace_jade"
 			and reloaded_ps["equipment"]["cape"] == "cape_xuanming"
 			and reloaded_ps["equipment_sockets"]["weapon"] == ["stone_diamond"]
-			and reloaded_ps["equipment_enhance"]["weapon"] == 1
+			and reloaded_ps["equipment_enhance"]["weapon"] == 0
 			and reloaded_ps["warehouse_silver"] == 50
 			and reloaded_ps["warehouse_items"].size() == 1
 			and reloaded_ps["location"]["map_id"] == "boss_sanctum"
-			and reloaded_ps["rank"] == 4
-			and reloaded_ps["martial_merit"] >= 120
+			and reloaded_ps["rank"] == 5
+			and reloaded_ps["martial_merit"] >= 200
 			and reloaded_ps["route"] == "lawful"
 			and reloaded_ps["skill_3"]["id"] == "adv02_lawful_sword"
-			and reloaded_ps["skill_4"]["id"] == "ascended_lawful_sword"
+			and reloaded_ps["skill_4"]["id"] == "ascended_lawful_r5"
 			and reloaded_ps["sect"]["name"] == "琉璃剑宗"
 			and reloaded_ps["sect"]["contribution"] == 10
+			and reloaded_ps["training_gate_best_kills"] >= 1
+			and reloaded_ps["spirit_pet"]["unlocked"]
+			and reloaded_ps["spirit_pet"]["riding"]
+			and reloaded_ps["best_hit_damage"] > 0
+			and "ach_boss_slayer" in reloaded_ps["claimed_achievements"]
 			and reloaded_ps["qianzhu_quest"]["status"] == "rewarded"
 			and reloaded_ps["quest"]["status"] == "rewarded"
 			and reloaded_ps["qigong"]["changhong"] == 1,

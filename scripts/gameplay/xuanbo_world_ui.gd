@@ -14,12 +14,18 @@ signal quest_turn_in_requested
 signal shop_buy_requested(item_id: String)
 signal shop_sell_requested(inventory_index: int)
 signal enhance_requested(slot: String)
+signal enhance_with_charm_requested(slot: String)
 signal socket_gem_requested(slot: String, stone_id: String)
+signal unsocket_gems_requested(slot: String)
 signal return_to_town_requested
 signal advance_rank_requested
 signal advance_rank_2_requested(route: String)
 signal advance_rank_3_requested
 signal advance_rank_4_requested
+signal advance_higher_rank_requested
+signal promote_weapon_true_requested
+signal seal_enhance_requested
+signal apply_enhance_requested
 signal warehouse_deposit_silver_requested(amount: int)
 signal warehouse_withdraw_silver_requested(amount: int)
 signal warehouse_deposit_item_requested(inventory_index: int)
@@ -29,11 +35,22 @@ signal bounty_accept_requested
 signal bounty_turn_in_requested
 signal qianzhu_accept_requested
 signal qianzhu_turn_in_requested
+signal liuzheng_accept_requested
+signal liuzheng_turn_in_requested
 signal map_travel_requested(target_map_id: String)
 signal sect_join_requested(sect_name: String)
 signal daily_practice_accept_requested
 signal daily_practice_turn_in_requested
 signal sect_redeem_requested(item_id: String)
+signal craft_recipe_requested(recipe_id: String)
+signal pet_unlock_requested
+signal pet_toggle_requested
+signal pet_ride_requested
+signal achievement_claim_requested(ach_id: String)
+signal chat_message_submitted(channel: String, text: String)
+signal customization_apply_requested(draft: Dictionary)
+signal customization_clear_overrides_requested
+signal customization_import_requested(preset: Dictionary)
 
 const UI := preload("res://scripts/dusk_theme.gd")
 const PORTRAIT := preload("res://scripts/character_portrait.gd")
@@ -69,6 +86,8 @@ var _toast_label: Label
 var _toast_timer: float = 0.0
 var _log_label: RichTextLabel
 var _log_lines: Array[String] = []
+var _chat_channel: OptionButton
+var _chat_input: LineEdit
 
 var _panel: PanelContainer
 var _panel_title: Label
@@ -131,7 +150,7 @@ func update_hud(
 ) -> void:
 	var eff := pc.effective_stats()
 	var route_cn := "正派" if pc.route == "lawful" else ("邪派" if pc.route == "evil" else "")
-	var rank_tag := "一转·" if pc.rank == 1 else ("%s二转·" % route_cn if pc.rank == 2 else ("%s三转·" % route_cn if pc.rank == 3 else ("%s四转·" % route_cn if pc.rank >= 4 else "")))
+	var rank_tag := "一转·" if pc.rank == 1 else ("%s二转·" % route_cn if pc.rank == 2 else ("%s三转·" % route_cn if pc.rank == 3 else ("%s%d转·" % [route_cn, pc.rank] if pc.rank >= 4 else "")))
 	var next_name := "%s · %s%s Lv.%d" % [
 		pc.identity.get("name", "剑客"),
 		rank_tag,
@@ -242,6 +261,8 @@ func open_panel(panel_id: String, pc: PlayableCharacter) -> void:
 			_render_npc_quest_panel(pc)
 		"npc_qianzhu":
 			_render_npc_qianzhu_panel(pc)
+		"npc_liuzheng":
+			_render_npc_liuzheng_panel(pc)
 		"shop":
 			_render_shop_panel(pc)
 		"blacksmith":
@@ -252,6 +273,10 @@ func open_panel(panel_id: String, pc: PlayableCharacter) -> void:
 			_render_warehouse_panel(pc)
 		"sect":
 			_render_sect_panel(pc)
+		"codex":
+			_render_codex_panel(pc)
+		"config_center":
+			_render_config_center_panel(pc)
 		_:
 			close_panel()
 			return
@@ -345,20 +370,44 @@ func _build_hud() -> void:
 	var save_btn := _make_button("保存", func(): save_requested.emit())
 	save_btn.name = "SaveProgressButton"
 	sys_row.add_child(save_btn)
+	sys_row.add_child(_make_button("江湖录", func(): panel_action_requested.emit("codex")))
 	sys_row.add_child(_make_button("设置", func(): settings_requested.emit()))
 	sys_row.add_child(_make_button("返回", func(): exit_requested.emit()))
 
-	# Bottom-left Log
-	var log_panel := _make_panel(Vector2(20, -158), Vector2(292, 140))
+	# Bottom-left Log + Chat Input
+	var log_panel := _make_panel(Vector2(20, -196), Vector2(304, 178))
 	log_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	log_panel.position = Vector2(20, -158)
+	log_panel.position = Vector2(20, -196)
 	root_ctrl.add_child(log_panel)
+	var log_vbox := VBoxContainer.new()
+	log_vbox.add_theme_constant_override("separation", 6)
+	log_panel.add_child(log_vbox)
 	_log_label = RichTextLabel.new()
+	_log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_log_label.bbcode_enabled = false
 	_log_label.scroll_following = true
 	_log_label.add_theme_color_override("default_color", COLOR_MUTED)
-	_log_label.add_theme_font_size_override("normal_font_size", 14)
-	log_panel.add_child(_log_label)
+	_log_label.add_theme_font_size_override("normal_font_size", 13)
+	log_vbox.add_child(_log_label)
+	var chat_row := HBoxContainer.new()
+	chat_row.add_theme_constant_override("separation", 4)
+	log_vbox.add_child(chat_row)
+	_chat_channel = OptionButton.new()
+	_chat_channel.add_item("世界")
+	_chat_channel.add_item("队伍")
+	_chat_channel.add_item("门派")
+	_chat_channel.custom_minimum_size = Vector2(62, 28)
+	chat_row.add_child(_chat_channel)
+	_chat_input = LineEdit.new()
+	_chat_input.name = "ChatInput"
+	_chat_input.placeholder_text = "Enter 聊天..."
+	_chat_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_chat_input.max_length = 80
+	_chat_input.text_submitted.connect(_on_chat_submitted)
+	chat_row.add_child(_chat_input)
+	var send_btn := _make_button("发送", func(): _on_chat_submitted(_chat_input.text))
+	send_btn.custom_minimum_size = Vector2(52, 28)
+	chat_row.add_child(send_btn)
 
 	# Bottom-center Hotbar + Quick Menus
 	var bottom_box := VBoxContainer.new()
@@ -382,6 +431,7 @@ func _build_hud() -> void:
 		["铁匠铺", "blacksmith"],
 		["仓库", "warehouse"],
 		["门派", "sect"],
+		["F8 配参", "config_center"],
 	]:
 		menu_row.add_child(_make_button(entry[0], func(): panel_action_requested.emit(entry[1])))
 
@@ -490,7 +540,7 @@ func _render_character_panel(pc: PlayableCharacter) -> void:
 		14,
 		COLOR_TEXT
 	))
-	for qg: Dictionary in PlayableCharacter.QIGONG_DEFINITIONS:
+	for qg: Dictionary in PlayableCharacter.qigong_definitions_for_class(str(pc.identity.get("class_id", "sword"))):
 		var qg_id: String = qg["id"]
 		var rank: int = int(pc.qigong.get(qg_id, 0))
 		var row := HBoxContainer.new()
@@ -501,6 +551,33 @@ func _render_character_panel(pc: PlayableCharacter) -> void:
 		var btn := _make_button("加点 +1", func(): qigong_allocate_requested.emit(qg_id))
 		btn.disabled = pc.qigong_points <= 0
 		row.add_child(btn)
+
+	_panel_body.add_child(_make_label("\n— 灵兽伙伴（召唤 +6攻 / +30血，骑乘 +2.2移速）—", 14, COLOR_ACCENT))
+	if not bool(pc.spirit_pet.get("unlocked", false)):
+		var unlock_btn := _make_button("契约苍狼灵宠（300 两）", func(): pet_unlock_requested.emit())
+		unlock_btn.disabled = pc.silver < 300
+		_panel_body.add_child(unlock_btn)
+	else:
+		var is_active := bool(pc.spirit_pet.get("active", false))
+		var is_riding := bool(pc.spirit_pet.get("riding", false))
+		var pet_row := HBoxContainer.new()
+		pet_row.add_theme_constant_override("separation", 8)
+		_panel_body.add_child(pet_row)
+		var state_lbl := _make_label(
+			"%s（%s%s）" % [
+				str(pc.spirit_pet.get("name", "苍狼灵宠")),
+				"已召唤" if is_active else "休息中",
+				" · 骑乘中" if is_riding else "",
+			],
+			14,
+			COLOR_TEXT
+		)
+		state_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pet_row.add_child(state_lbl)
+		pet_row.add_child(_make_button("收回" if is_active else "召唤", func(): pet_toggle_requested.emit()))
+		var ride_btn := _make_button("下骑" if is_riding else "骑乘", func(): pet_ride_requested.emit())
+		ride_btn.disabled = not is_active
+		pet_row.add_child(ride_btn)
 
 
 func _render_inventory_panel(pc: PlayableCharacter) -> void:
@@ -644,6 +721,26 @@ func _render_quests_panel(pc: PlayableCharacter) -> void:
 			14,
 			COLOR_TEXT
 		))
+	if pc.liuzheng_quest.get("status") != "not_started" or pc.location.get("map_id") == "liuzheng_pass":
+		var lz := pc.liuzheng_quest
+		var lz_status := "未接取"
+		if lz.get("status") == "in_progress":
+			lz_status = "进行中 (%d / 3)" % int(lz.get("kills", 0))
+		elif lz.get("status") == "completed":
+			lz_status = "已达成（待回报柳正守卫）"
+		elif lz.get("status") == "rewarded":
+			lz_status = "已完成并领奖"
+		_panel_body.add_child(_make_label(
+			"\n【%s】 — %s\n%s\n奖励：经验 %d + 银两 %d + 镇关玉佩 ×1" % [
+				lz.get("title", "柳正剿妖"),
+				lz_status,
+				lz.get("description", ""),
+				int(lz.get("reward_xp", 480)),
+				int(lz.get("reward_silver", 1200)),
+			],
+			14,
+			COLOR_TEXT
+		))
 	if pc.rank >= 1:
 		var b := pc.bounty_quest
 		var b_status_cn := "可接取"
@@ -731,8 +828,21 @@ func _render_npc_quest_panel(pc: PlayableCharacter) -> void:
 				adv4_btn.name = "AdvanceRank4Button"
 				adv4_btn.disabled = not can_adv4
 				_panel_body.add_child(adv4_btn)
+			elif pc.rank >= 4 and pc.rank < 12:
+				var req := pc.next_higher_rank_req()
+				var can_high: bool = pc.level >= int(req["req_level"]) and pc.martial_merit >= int(req["req_merit"])
+				_panel_body.add_child(_make_label(
+					"曹彬：「少侠可冲击 %d 转（升天%d式）！需 Lv.%d 且武勋 ≥ %d（当前 Lv.%d / 武勋 %d）。」" % [
+						int(req["next_rank"]), int(req["ascension_stage"]) + 1, int(req["req_level"]), int(req["req_merit"]), pc.level, pc.martial_merit
+					],
+					14,
+					COLOR_ACCENT if can_high else COLOR_MUTED
+				))
+				var adv_high_btn := _make_button("进行 %d 转晋级" % int(req["next_rank"]), func(): advance_higher_rank_requested.emit())
+				adv_high_btn.disabled = not can_high
+				_panel_body.add_child(adv_high_btn)
 			else:
-				_panel_body.add_child(_make_label("曹彬：「四转升天绝学已成，当世武林已臻化境！」", 15, COLOR_ACCENT))
+				_panel_body.add_child(_make_label("曹彬：「十二转升天七式已臻武道巅峰！」", 15, COLOR_ACCENT))
 			var b_status: String = str(pc.bounty_quest.get("status", "not_started"))
 			if b_status == "not_started":
 				var b_btn := _make_button("接取悬赏：击败山狼头领（奖励强化石）", func(): bounty_accept_requested.emit())
@@ -751,7 +861,7 @@ func _render_shop_panel(pc: PlayableCharacter) -> void:
 	_panel_body.add_child(_make_label("— 购买补给与装备 —", 14, COLOR_ACCENT))
 	for item_id: String in [
 		"consumable_hp_small", "consumable_mana_ginseng", "material_enhance_stone",
-		"stone_diamond", "stone_cold_jade",
+		"material_luck_charm", "stone_diamond", "stone_cold_jade",
 		"weapon_sword_iron", "armor_xuanbo_robe",
 		"inner_cotton", "boots_leather", "necklace_jade", "ring_iron", "cape_qingfeng",
 	]:
@@ -790,7 +900,14 @@ func _render_shop_panel(pc: PlayableCharacter) -> void:
 func _render_blacksmith_panel(pc: PlayableCharacter) -> void:
 	_panel_title.text = "铁匠铺 · 刀剑笑（银两：%d）" % pc.silver
 	var stone_qty := pc.get_item_quantity("material_enhance_stone")
-	_panel_body.add_child(_make_label("拥有强化石：%d 颗（每级提升武器 +3 攻击 / 防具 +2 防御，最高 +5）" % stone_qty, 14, COLOR_ACCENT))
+	var charm_qty := pc.get_item_quantity("material_luck_charm")
+	_panel_body.add_child(_make_label(
+		"强化石：%d 颗 | 幸运符：%d 张（最高 +%d，+5起激活共鸣，失败不掉级不碎装）" % [
+			stone_qty, charm_qty, PlayableCharacter.ENHANCE_MAX_LEVEL
+		],
+		14,
+		COLOR_ACCENT
+	))
 	for slot_info in [
 		["weapon", "当前武器"],
 		["body", "当前防具"],
@@ -801,20 +918,30 @@ func _render_blacksmith_panel(pc: PlayableCharacter) -> void:
 		var item_name: String = str(PlayableCharacter.ITEM_CATALOG.get(item_id, {}).get("name", "无"))
 		var lv := int(pc.equipment_enhance.get(slot, 0))
 		var cost := (lv + 1) * 100
+		var bonus_text := (
+			"当前+%d攻%s" % [lv * 3 + (3 if lv >= 5 else 0), " (含+5共鸣)" if lv >= 5 else ""]
+			if slot == "weapon"
+			else "当前+%d防 +%d血%s" % [lv * 2 + (4 if lv >= 5 else 0), lv * 10, " (含+5共鸣)" if lv >= 5 else ""]
+		)
 		var row := HBoxContainer.new()
 		_panel_body.add_child(row)
-		var desc := "%s：%s +%d" % [slot_label, item_name, lv]
-		if lv < 5:
-			desc += "  （强化至 +%d 需 1 强化石 + %d 两）" % [lv + 1, cost]
+		var desc := "%s：%s +%d（%s）" % [slot_label, item_name, lv, bonus_text]
+		if lv < PlayableCharacter.ENHANCE_MAX_LEVEL:
+			var rate := PlayableCharacter.enhance_success_rate(lv + 1, false)
+			desc += " → +%d（1石+%d两，成功率 %d%%）" % [lv + 1, cost, rate]
 		else:
 			desc += "  （已满级）"
-		var lbl := _make_label(desc, 14, COLOR_TEXT)
+		var lbl := _make_label(desc, 13, COLOR_TEXT)
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.add_child(lbl)
 		var btn := _make_button("强化", func(): enhance_requested.emit(slot))
-		btn.disabled = lv >= 5 or stone_qty < 1 or pc.silver < cost or item_id.is_empty()
+		btn.disabled = lv >= PlayableCharacter.ENHANCE_MAX_LEVEL or stone_qty < 1 or pc.silver < cost or item_id.is_empty()
 		row.add_child(btn)
+		if lv < PlayableCharacter.ENHANCE_MAX_LEVEL and PlayableCharacter.enhance_success_rate(lv + 1, false) < 100:
+			var c_btn := _make_button("幸运+20%", func(): enhance_with_charm_requested.emit(slot))
+			c_btn.disabled = charm_qty < 1 or stone_qty < 1 or pc.silver < cost or item_id.is_empty()
+			row.add_child(c_btn)
 
 	var diamond_qty := pc.get_item_quantity("stone_diamond")
 	var jade_qty := pc.get_item_quantity("stone_cold_jade")
@@ -836,16 +963,73 @@ func _render_blacksmith_panel(pc: PlayableCharacter) -> void:
 		var s_item_id: String = str(pc.equipment.get(s_slot, ""))
 		var s_item_name: String = str(PlayableCharacter.ITEM_CATALOG.get(s_item_id, {}).get("name", "未穿戴"))
 		var s_stone: String = sock_info[2]
-		var gems_count: int = (pc.equipment_sockets.get(s_slot, []) as Array).size()
+		var gems: Array = pc.equipment_sockets.get(s_slot, [])
+		var gems_count: int = gems.size()
+		var gem_summary := ""
+		if gems_count > 0:
+			gem_summary = " [%s×%d]" % [str(PlayableCharacter.ITEM_CATALOG.get(str(gems[0]), {}).get("name", "宝石")), gems_count]
 		var s_row := HBoxContainer.new()
 		_panel_body.add_child(s_row)
-		var s_lbl := _make_label("%s [%s]  宝石 %d/2  — 合成 %s" % [sock_info[1], s_item_name, gems_count, sock_info[3]], 13, COLOR_TEXT)
+		var s_lbl := _make_label("%s [%s]  宝石 %d/2%s  — 合成 %s" % [sock_info[1], s_item_name, gems_count, gem_summary, sock_info[3]], 13, COLOR_TEXT)
 		s_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		s_row.add_child(s_lbl)
 		var s_btn := _make_button("合成", func(): socket_gem_requested.emit(s_slot, s_stone))
 		var has_stone := (diamond_qty if s_stone == "stone_diamond" else jade_qty) >= 1
 		s_btn.disabled = s_item_id.is_empty() or gems_count >= 2 or not has_stone or pc.silver < 150
 		s_row.add_child(s_btn)
+		if gems_count > 0:
+			var u_btn := _make_button("拆解", func(): unsocket_gems_requested.emit(s_slot))
+			u_btn.disabled = pc.silver < 100
+			s_row.add_child(u_btn)
+
+	var herb_qty := pc.get_item_quantity("gather_spirit_herb")
+	var shoot_qty := pc.get_item_quantity("gather_bamboo_shoot")
+	var ore_qty := pc.get_item_quantity("gather_iron_ore")
+	_panel_body.add_child(_make_label(
+		"\n— 采集炼制（灵草：%d | 翠竹心：%d | 玄铁矿：%d）—" % [herb_qty, shoot_qty, ore_qty],
+		14,
+		COLOR_ACCENT
+	))
+	for recipe in [
+		["craft_hp_potion", "炼制 金创药（小）×2（需 灵草×2 + 20两）", herb_qty >= 2 and pc.silver >= 20],
+		["craft_mp_ginseng", "炼制 人参×2（需 翠竹心×2 + 25两）", shoot_qty >= 2 and pc.silver >= 25],
+		["craft_enhance_stone", "炼制 强化石×1（需 玄铁矿×3 + 50两）", ore_qty >= 3 and pc.silver >= 50],
+	]:
+		var r_id: String = recipe[0]
+		var r_row := HBoxContainer.new()
+		_panel_body.add_child(r_row)
+		var r_lbl := _make_label(recipe[1], 13, COLOR_TEXT)
+		r_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		r_row.add_child(r_lbl)
+		var r_btn := _make_button("炼制", func(): craft_recipe_requested.emit(r_id))
+		r_btn.disabled = not bool(recipe[2])
+		r_row.add_child(r_btn)
+
+	_panel_body.add_child(_make_label("\n— 武器提真与强化转移 —", 14, COLOR_ACCENT))
+	var cur_weapon_id: String = str(pc.equipment.get("weapon", ""))
+	var cur_weapon_enh: int = int(pc.equipment_enhance.get("weapon", 0))
+	var true_row := HBoxContainer.new()
+	_panel_body.add_child(true_row)
+	var true_lbl := _make_label("玄冥神剑提真 → 真·玄冥神剑（+48攻，需 +1、2强化石、500两）", 13, COLOR_TEXT)
+	true_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	true_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	true_row.add_child(true_lbl)
+	var true_btn := _make_button("提真", func(): promote_weapon_true_requested.emit())
+	true_btn.disabled = cur_weapon_id != "weapon_sword_xuanming" or cur_weapon_enh < 1 or stone_qty < 2 or pc.silver < 500
+	true_row.add_child(true_btn)
+
+	var trans_row := HBoxContainer.new()
+	trans_row.add_theme_constant_override("separation", 6)
+	_panel_body.add_child(trans_row)
+	var trans_lbl := _make_label("强化转移缓冲：+%d（封存需100两）" % pc.stored_enhance_level, 13, COLOR_MUTED)
+	trans_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	trans_row.add_child(trans_lbl)
+	var seal_btn := _make_button("封存当前", func(): seal_enhance_requested.emit())
+	seal_btn.disabled = cur_weapon_enh <= 0 or pc.stored_enhance_level > 0 or pc.silver < 100
+	trans_row.add_child(seal_btn)
+	var apply_btn := _make_button("注入新兵", func(): apply_enhance_requested.emit())
+	apply_btn.disabled = pc.stored_enhance_level <= 0 or cur_weapon_id.is_empty()
+	trans_row.add_child(apply_btn)
 
 
 func _render_map_panel(pc: PlayableCharacter) -> void:
@@ -854,9 +1038,11 @@ func _render_map_panel(pc: PlayableCharacter) -> void:
 	var pos: Array = pc.location.get("position", [0.0, 0.0, 12.0])
 	var cur_x := float(pos[0]) if pos.size() >= 3 else 0.0
 	var cur_z := float(pos[2]) if pos.size() >= 3 else 12.0
-	var map_cn := "千竹岭" if cur_map == "qianzhu_ridge" else ("秘境首领殿" if cur_map == "boss_sanctum" else "泫勃派")
-	_panel_title.text = "%s导览图" % map_cn
-	if cur_map == "boss_sanctum":
+	var map_cn := "千竹岭" if cur_map == "qianzhu_ridge" else ("秘境首领殿" if cur_map == "boss_sanctum" else ("修炼之门" if cur_map == "training_trial" else "泫勃派"))
+	_panel_title.text = "%s导览图（修炼最佳：%d 击杀）" % [map_cn, pc.training_gate_best_kills]
+	if cur_map == "training_trial":
+		_panel_body.add_child(_make_label("当前地图：修炼之门限时试炼（60 秒波次，双倍经验，随时可由南口返回泫勃派）。", 14, COLOR_TEXT))
+	elif cur_map == "boss_sanctum":
 		var area_name := "秘境入口安全区" if cur_z >= 2.0 else "首领决战祭坛（玄冥魔将）"
 		_panel_body.add_child(_make_label(
 			"当前地图：秘境首领殿 — %s\n坐标：(%.1f, %.1f)\n\n" % [area_name, cur_x, cur_z]
@@ -900,11 +1086,15 @@ func _render_map_panel(pc: PlayableCharacter) -> void:
 	var return_btn := _make_button("一键回城（安全区）", func(): return_to_town_requested.emit())
 	return_btn.name = "ReturnToTownButton"
 	nav_row.add_child(return_btn)
-	var target_map := "qianzhu_ridge" if cur_map == "boss_sanctum" else ("boss_sanctum" if cur_map == "qianzhu_ridge" else "qianzhu_ridge")
-	var travel_label := "返回千竹岭" if cur_map == "boss_sanctum" else ("前往秘境首领殿" if cur_map == "qianzhu_ridge" else "前往千竹岭")
+	var target_map := "qianzhu_ridge" if cur_map == "boss_sanctum" else ("xuanbo_world" if cur_map == "training_trial" else ("boss_sanctum" if cur_map == "qianzhu_ridge" else "qianzhu_ridge"))
+	var travel_label := "返回千竹岭" if cur_map == "boss_sanctum" else ("退出修炼之门" if cur_map == "training_trial" else ("前往秘境首领殿" if cur_map == "qianzhu_ridge" else "前往千竹岭"))
 	var travel_btn := _make_button(travel_label, func(): map_travel_requested.emit(target_map))
 	travel_btn.name = "MapTravelButton"
 	nav_row.add_child(travel_btn)
+	if cur_map == "xuanbo_world":
+		var trial_btn := _make_button("进入修炼之门", func(): map_travel_requested.emit("training_trial"))
+		trial_btn.name = "EnterTrainingGateButton"
+		nav_row.add_child(trial_btn)
 
 
 func _render_npc_qianzhu_panel(pc: PlayableCharacter) -> void:
@@ -925,6 +1115,26 @@ func _render_npc_qianzhu_panel(pc: PlayableCharacter) -> void:
 		_panel_body.add_child(btn)
 	else:
 		_panel_body.add_child(_make_label("凌云：「多谢少侠相助，千竹岭已恢复安宁！」", 15, COLOR_MUTED))
+
+
+func _render_npc_liuzheng_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "柳正关守卫 · 卫青"
+	var lz := pc.liuzheng_quest
+	var status: String = str(lz.get("status", "not_started"))
+	if status == "not_started":
+		_panel_body.add_child(_make_label("卫青：「柳正关外血狼妖与铁甲竹魔横行，少侠若能助我清剿 3 只高阶妖兽，定当重谢！」", 15, COLOR_TEXT))
+		var btn := _make_button("接取任务：柳正剿妖", func(): liuzheng_accept_requested.emit())
+		btn.name = "AcceptLiuzhengQuestButton"
+		_panel_body.add_child(btn)
+	elif status == "in_progress":
+		_panel_body.add_child(_make_label("卫青：「妖兽凶悍，目前清剿进度：%d / 3 只。」" % int(lz.get("kills", 0)), 15, COLOR_TEXT))
+	elif status == "completed":
+		_panel_body.add_child(_make_label("卫青：「少侠神威！请收下 480 经验、1200 两银两与护身信物 [镇关玉佩]！」", 15, COLOR_ACCENT))
+		var btn := _make_button("交付柳正剿妖并领奖", func(): liuzheng_turn_in_requested.emit())
+		btn.name = "TurnInLiuzhengQuestButton"
+		_panel_body.add_child(btn)
+	else:
+		_panel_body.add_child(_make_label("卫青：「柳正关防线已固若金汤，少侠可继续深入秘境首领殿！」", 15, COLOR_MUTED))
 
 
 func _render_warehouse_panel(pc: PlayableCharacter) -> void:
@@ -1029,6 +1239,66 @@ func _render_sect_panel(pc: PlayableCharacter) -> void:
 		r_row.add_child(r_btn)
 
 
+func _render_codex_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "江湖录 · 图鉴与成就"
+	_panel_body.add_child(_make_label(
+		"累计击杀：%d 只  |  最高单次伤害：%d  |  图鉴收录：%d / %d 种" % [
+			pc.total_kills,
+			pc.best_hit_damage,
+			pc.codex_kills.size(),
+			PlayableCharacter.CODEX_MONSTERS.size(),
+		],
+		14,
+		COLOR_ACCENT
+	))
+	_panel_body.add_child(_make_label("\n— 妖兽图鉴 —", 14, COLOR_TEXT))
+	for m_name: String in PlayableCharacter.CODEX_MONSTERS:
+		var kills := int(pc.codex_kills.get(m_name, 0))
+		var status_text := "已击杀 %d 只" % kills if kills > 0 else "尚未遭遇"
+		_panel_body.add_child(_make_label("  • %s：%s" % [m_name, status_text], 13, COLOR_TEXT if kills > 0 else COLOR_MUTED))
+
+	_panel_body.add_child(_make_label("\n— 成就里程碑 —", 14, COLOR_ACCENT))
+	for ach: Dictionary in PlayableCharacter.ACHIEVEMENT_DEFS:
+		var a_id: String = ach["id"]
+		var unlocked := pc.is_achievement_unlocked(a_id)
+		var claimed := a_id in pc.claimed_achievements
+		var row := HBoxContainer.new()
+		_panel_body.add_child(row)
+		var state_tag := "已领取" if claimed else ("可领取" if unlocked else "未达成")
+		var lbl := _make_label("【%s】%s（奖：%s）[%s]" % [ach["name"], ach["desc"], ach["reward_desc"], state_tag], 13, COLOR_TEXT if unlocked else COLOR_MUTED)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(lbl)
+		var btn := _make_button("已领" if claimed else "领奖", func(): achievement_claim_requested.emit(a_id))
+		btn.disabled = claimed or not unlocked
+		row.add_child(btn)
+
+
+func _on_chat_submitted(raw_text: String) -> void:
+	var text := raw_text.strip_edges()
+	_chat_input.clear()
+	_chat_input.release_focus()
+	if text.is_empty():
+		return
+	var channel := _chat_channel.get_item_text(_chat_channel.selected)
+	chat_message_submitted.emit(channel, text)
+
+
+func focus_chat() -> void:
+	if _chat_input != null:
+		_chat_input.grab_focus()
+
+
+func is_chat_focused() -> bool:
+	return _chat_input != null and _chat_input.has_focus()
+
+
+func clear_log() -> void:
+	_log_lines.clear()
+	if _log_label != null:
+		_log_label.text = ""
+
+
 func _make_panel(pos: Vector2, min_size: Vector2) -> PanelContainer:
 	var panel := PanelContainer.new()
 	panel.position = pos
@@ -1067,3 +1337,162 @@ func _make_bar(fill_color: Color) -> Array:
 	bar.add_theme_stylebox_override("fill", fill)
 	var lbl := _make_label("", 12, COLOR_MUTED)
 	return [bar, lbl]
+
+
+func _render_config_center_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "角色参数配置中心 (F8)"
+	var cust: Dictionary = pc.customization
+	var rev: int = int(cust.get("revision", 0))
+	var char_id := str(pc.identity.get("character_id", ""))
+	_panel_body.add_child(_make_label(
+		"角色：%s | 职业：%s | 等级：%d | 配置修订：%d\nID：%s" % [
+			str(pc.identity.get("name", "")), pc.class_name_cn, pc.level, rev, char_id
+		],
+		13, COLOR_ACCENT
+	))
+
+	var name_input := LineEdit.new()
+	name_input.text = str(pc.identity.get("name", ""))
+	_add_config_row("角色姓名", name_input)
+
+	var class_opt := OptionButton.new()
+	var class_ids := ["sword", "blade", "spear", "doctor", "archer", "assassin", "musician", "han_feiguan", "tan_hualing", "fighting_master", "mei_liuzhen", "lu_fenglang", "zhen_fengbai", "dongling_shennv"]
+	var cur_class := str(pc.identity.get("class_id", "sword"))
+	for i: int in range(class_ids.size()):
+		var cid: String = class_ids[i]
+		class_opt.add_item(cid)
+		class_opt.set_item_metadata(i, cid)
+		if cid == cur_class:
+			class_opt.select(i)
+	_add_config_row("职业 ID (14职业)", class_opt)
+
+	var lv_input := LineEdit.new()
+	lv_input.text = str(pc.level)
+	_add_config_row("等级 (1~180)", lv_input)
+
+	var rank_input := LineEdit.new()
+	rank_input.text = str(pc.rank)
+	_add_config_row("转职阶数 (0~12)", rank_input)
+
+	var route_opt := OptionButton.new()
+	route_opt.add_item("未选派别", 0)
+	route_opt.add_item("正派 (zheng)", 1)
+	route_opt.add_item("邪派 (xie)", 2)
+	route_opt.select(1 if pc.route == "zheng" else (2 if pc.route == "xie" else 0))
+	_add_config_row("正邪路线", route_opt)
+
+	var silver_input := LineEdit.new()
+	silver_input.text = str(pc.silver)
+	_add_config_row("随身银两", silver_input)
+
+	var wh_silver_input := LineEdit.new()
+	wh_silver_input.text = str(pc.warehouse_silver)
+	_add_config_row("仓库银两", wh_silver_input)
+
+	var merit_input := LineEdit.new()
+	merit_input.text = str(pc.martial_merit)
+	_add_config_row("武勋", merit_input)
+
+	var qg_pts_input := LineEdit.new()
+	qg_pts_input.text = str(pc.qigong_points)
+	_add_config_row("气功点数", qg_pts_input)
+
+	_panel_body.add_child(_make_label("属性覆盖（留空=使用规则计算值）", 14, COLOR_ACCENT))
+	var calc := pc.calculated_stats()
+	var exp_map: Dictionary = cust.get("explicit", {})
+	var ov_inputs: Dictionary = {}
+	for stat_spec: Array in [
+		["max_hp", "最大生命"],
+		["max_mp", "最大内力"],
+		["attack", "攻击力"],
+		["defense", "防御力"],
+	]:
+		var sk: String = stat_spec[0]
+		var sl: String = stat_spec[1]
+		var inp := LineEdit.new()
+		inp.placeholder_text = "计算值: %d" % int(calc[sk])
+		if exp_map.has(sk) and exp_map[sk] != null:
+			inp.text = str(int(exp_map[sk]))
+		ov_inputs[sk] = inp
+		_add_config_row("%s (计算 %d)" % [sl, int(calc[sk])], inp)
+
+	_panel_body.add_child(_make_label("物品发放（可选）", 14, COLOR_ACCENT))
+	var item_opt := OptionButton.new()
+	item_opt.add_item("不发放", 0)
+	var item_keys := PlayableCharacter.ITEM_CATALOG.keys()
+	item_keys.sort()
+	for idx: int in range(item_keys.size()):
+		var ik: String = str(item_keys[idx])
+		var iname: String = str(PlayableCharacter.ITEM_CATALOG[ik].get("name", ik))
+		item_opt.add_item("%s (%s)" % [iname, ik])
+		item_opt.set_item_metadata(idx + 1, ik)
+	_add_config_row("选择物品", item_opt)
+
+	var item_qty_input := LineEdit.new()
+	item_qty_input.text = "1"
+	_add_config_row("发放数量", item_qty_input)
+
+	var action_row := HBoxContainer.new()
+	action_row.add_theme_constant_override("separation", 8)
+	_panel_body.add_child(action_row)
+	action_row.add_child(_make_button("应用并保存", func():
+		var sel_class := str(class_opt.get_item_metadata(class_opt.selected))
+		var sel_route := ""
+		if route_opt.selected == 1:
+			sel_route = "zheng"
+		elif route_opt.selected == 2:
+			sel_route = "xie"
+		var exp_draft: Dictionary = {}
+		for sk: String in ov_inputs:
+			var t := (ov_inputs[sk] as LineEdit).text.strip_edges()
+			exp_draft[sk] = null if t.is_empty() else int(t)
+		var draft := {
+			"name": name_input.text,
+			"class_id": sel_class,
+			"level": int(lv_input.text),
+			"rank": int(rank_input.text),
+			"route": sel_route,
+			"silver": int(silver_input.text),
+			"warehouse_silver": int(wh_silver_input.text),
+			"martial_merit": int(merit_input.text),
+			"qigong_points": int(qg_pts_input.text),
+			"explicit": exp_draft,
+		}
+		if item_opt.selected > 0:
+			draft["grant_item_id"] = str(item_opt.get_item_metadata(item_opt.selected))
+			draft["grant_item_qty"] = int(item_qty_input.text)
+		customization_apply_requested.emit(draft)
+	))
+	action_row.add_child(_make_button("清除全部覆盖", func():
+		customization_clear_overrides_requested.emit()
+	))
+
+	_panel_body.add_child(_make_label("配置方案导出 / 导入 (JSON)", 14, COLOR_ACCENT))
+	var json_box := TextEdit.new()
+	json_box.custom_minimum_size = Vector2(0, 110)
+	json_box.text = JSON.stringify(pc.export_customization_preset(), "\t")
+	_panel_body.add_child(json_box)
+	var io_row := HBoxContainer.new()
+	io_row.add_theme_constant_override("separation", 8)
+	_panel_body.add_child(io_row)
+	io_row.add_child(_make_button("刷新导出JSON", func():
+		json_box.text = JSON.stringify(pc.export_customization_preset(), "\t")
+	))
+	io_row.add_child(_make_button("导入并应用", func():
+		var parsed: Variant = JSON.parse_string(json_box.text)
+		if parsed is Dictionary:
+			customization_import_requested.emit(parsed)
+		else:
+			show_toast("JSON 格式无效，无法导入。")
+	))
+
+
+func _add_config_row(label_text: String, ctrl: Control) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var lbl := _make_label(label_text, 13, COLOR_TEXT)
+	lbl.custom_minimum_size = Vector2(180, 0)
+	ctrl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(lbl)
+	row.add_child(ctrl)
+	_panel_body.add_child(row)

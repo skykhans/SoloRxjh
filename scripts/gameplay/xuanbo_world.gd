@@ -63,7 +63,12 @@ var _cached_font: Font
 var _npcs: Array[Dictionary] = []
 var _monsters: Array[Dictionary] = []
 var _loot_drops: Array[Dictionary] = []
+var _gather_nodes: Array[Dictionary] = []
 var _portals: Array[Dictionary] = []
+var _trial_timer: float = 0.0
+var _trial_kills: int = 0
+var _pet_node: Node3D
+var _pet_assist_cd: float = 0.0
 var _map_content_root: Node3D
 var _current_map_id: String = "xuanbo_world"
 var _selected_monster_index: int = -1
@@ -111,10 +116,11 @@ func _ready() -> void:
 
 	_cached_font = load(FONT_PATH) as Font
 	var saved_map: String = str(_pc.location.get("map_id", "xuanbo_world"))
-	_current_map_id = saved_map if saved_map in ["xuanbo_world", "qianzhu_ridge", "boss_sanctum"] else "xuanbo_world"
+	_current_map_id = saved_map if saved_map in ["xuanbo_world", "qianzhu_ridge", "boss_sanctum", "liuzheng_pass"] else "xuanbo_world"
 	_build_environment()
 	_build_player()
 	_build_target_ring()
+	_build_spirit_pet()
 	_map_content_root = Node3D.new()
 	_map_content_root.name = "MapContent"
 	add_child(_map_content_root)
@@ -123,11 +129,12 @@ func _ready() -> void:
 	_build_ui()
 	_restore_player_location()
 	_sync_weapon_visual()
+	_sync_spirit_pet_visual()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_update_camera()
 	_refresh_hud()
 	_ui.add_log("欢迎来到%s，%s！" % [
-		"千竹岭" if _current_map_id == "qianzhu_ridge" else ("秘境首领殿" if _current_map_id == "boss_sanctum" else "泫勃派"),
+		_map_display_name(_current_map_id),
 		_pc.identity.get("name", "少侠"),
 	])
 
@@ -138,9 +145,10 @@ func _physics_process(delta: float) -> void:
 	_skill_2_cd = maxf(0.0, _skill_2_cd - delta)
 	_skill_3_cd = maxf(0.0, _skill_3_cd - delta)
 	_skill_4_cd = maxf(0.0, _skill_4_cd - delta)
+	_pet_assist_cd = maxf(0.0, _pet_assist_cd - delta)
 	_action_anim_timer = maxf(0.0, _action_anim_timer - delta)
 
-	if Input.is_action_just_pressed("dodge") and not _ui.is_panel_open():
+	if Input.is_action_just_pressed("dodge") and not _ui.is_panel_open() and not _ui.is_chat_focused():
 		_begin_dodge()
 	if _dodge_timer > 0.0:
 		_dodge_timer = maxf(0.0, _dodge_timer - delta)
@@ -151,7 +159,9 @@ func _physics_process(delta: float) -> void:
 		_player.velocity.z = _dodge_dir.z * 13.5
 	elif direction.length_squared() > 0.0:
 		direction = direction.normalized()
-		var speed := 7.2 if Input.is_action_pressed("run") else 4.6
+		var base_speed := 7.2 if Input.is_action_pressed("run") else 4.6
+		var ride_bonus := 2.2 if bool(_pc.spirit_pet.get("unlocked", false)) and bool(_pc.spirit_pet.get("active", false)) and bool(_pc.spirit_pet.get("riding", false)) else 0.0
+		var speed := base_speed + ride_bonus
 		_player.velocity.x = direction.x * speed
 		_player.velocity.z = direction.z * speed
 		_face_direction(direction)
@@ -165,6 +175,9 @@ func _physics_process(delta: float) -> void:
 	_player.global_position.z = clampf(_player.global_position.z, -MAP_LIMIT, MAP_LIMIT)
 	_update_player_animation(direction.length_squared() > 0.0)
 	_update_monsters(delta)
+	_update_gather_nodes(delta)
+	_update_training_trial(delta)
+	_update_spirit_pet_follow(delta)
 	_update_safe_zone_regen(delta)
 	if _player.velocity.length_squared() > 0.001:
 		_sync_pc_location()
@@ -187,6 +200,18 @@ func _notification(what: int) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _ui.is_chat_focused():
+		if event.is_action_pressed("close_or_pause"):
+			_ui.get_node_or_null("UIRoot")
+			var focus_owner := get_viewport().gui_get_focus_owner()
+			if focus_owner != null:
+				focus_owner.release_focus()
+			get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("open_chat") and not _ui.is_panel_open():
+		_ui.focus_chat()
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("close_or_pause") and _ui.is_panel_open():
 		_ui.close_panel()
 		get_viewport().set_input_as_handled()
@@ -213,6 +238,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event.is_action_pressed("open_sect"):
 		_ui.open_panel("sect", _pc)
+		get_viewport().set_input_as_handled()
+		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F8:
+		_ui.open_panel("config_center", _pc)
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("use_return_scroll"):
@@ -315,7 +344,7 @@ func _restore_player_location() -> void:
 
 
 func _compute_move_direction() -> Vector3:
-	if _ui.is_panel_open():
+	if _ui.is_panel_open() or _ui.is_chat_focused():
 		return Vector3.ZERO
 	var movement := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	if movement.length_squared() > 0.0:
@@ -387,7 +416,8 @@ func _click_world(screen_pos: Vector2) -> void:
 func _perform_normal_attack() -> void:
 	if _attack_cd > 0.0:
 		return
-	var atk_range := 6.0 if _pc.identity.get("class_id") == "archer" else ATTACK_RANGE
+	var cid: String = str(_pc.identity.get("class_id", "sword"))
+	var atk_range := 6.0 if cid == "archer" else (5.0 if cid in ["musician", "mei_liuzhen", "dongling_shennv"] else ATTACK_RANGE)
 	var target_idx := _resolve_attack_target(atk_range)
 	_attack_cd = ATTACK_COOLDOWN
 	_action_anim_timer = 0.35
@@ -423,14 +453,25 @@ func _perform_active_skill() -> void:
 	_play_action_animation(&"Skill", &"Attack")
 	_spawn_sword_aura(_monsters[target_idx]["body"].global_position, 1)
 	var eff := _pc.effective_stats()
-	if _pc.identity.get("class_id") == "physician":
-		_pc.hp = mini(eff["max_hp"], _pc.hp + 25)
+	var heal_amt := int(_pc.skill.get("heal_hp", 0))
+	if heal_amt > 0:
+		_pc.hp = mini(eff["max_hp"], _pc.hp + heal_amt + _pc.qigong_heal_bonus())
 		_play_sfx("heal")
+	elif _pc.identity.get("class_id") == "musician":
+		_pc.mp = mini(eff["max_mp"], _pc.mp + 15)
 	var dmg := roundi(float(eff["attack"]) * float(_pc.skill.get("damage_multiplier", 1.85)))
-	var is_crit := randf() < 0.2
+	var crit_chance := 0.2 + float(_pc.skill.get("crit_bonus", 0.0)) + _pc.qigong_crit_bonus()
+	var is_crit := randf() < crit_chance
 	if is_crit:
 		dmg = roundi(float(dmg) * 1.4)
-	_apply_damage_to_monster(target_idx, dmg, true, "", is_crit)
+	var aoe_radius := float(_pc.skill.get("aoe_radius", 0.0))
+	if aoe_radius > 0.0:
+		var center: Vector3 = _monsters[target_idx]["body"].global_position
+		for idx: int in range(_monsters.size()):
+			if _monsters[idx]["hp"] > 0 and _monsters[idx]["body"].global_position.distance_to(center) <= aoe_radius:
+				_apply_damage_to_monster(idx, dmg, true, str(_pc.skill.get("name", "")), is_crit)
+	else:
+		_apply_damage_to_monster(target_idx, dmg, true, "", is_crit)
 
 
 func _perform_skill_2() -> void:
@@ -458,11 +499,18 @@ func _perform_skill_2() -> void:
 	var center: Vector3 = _monsters[target_idx]["body"].global_position
 	_spawn_sword_aura(center, 2)
 	var eff := _pc.effective_stats()
+	var heal_amt := int(_pc.skill_2.get("heal_hp", 0))
+	if heal_amt > 0:
+		_pc.hp = mini(eff["max_hp"], _pc.hp + heal_amt + _pc.qigong_heal_bonus())
+		_play_sfx("heal")
 	var dmg := roundi(float(eff["attack"]) * float(_pc.skill_2.get("damage_multiplier", 2.45)))
+	var is_crit := randf() < (0.15 + float(_pc.skill_2.get("crit_bonus", 0.0)) + _pc.qigong_crit_bonus())
+	if is_crit:
+		dmg = roundi(float(dmg) * 1.35)
 	var aoe_radius := float(_pc.skill_2.get("aoe_radius", 3.0))
 	for idx: int in range(_monsters.size()):
 		if _monsters[idx]["hp"] > 0 and _monsters[idx]["body"].global_position.distance_to(center) <= aoe_radius:
-			_apply_damage_to_monster(idx, dmg, true, str(_pc.skill_2.get("name", "长虹贯日·二式")))
+			_apply_damage_to_monster(idx, dmg, true, str(_pc.skill_2.get("name", "长虹贯日·二式")), is_crit)
 
 
 func _perform_skill_3() -> void:
@@ -572,6 +620,7 @@ func _apply_damage_to_monster(
 	_play_sfx("hit")
 	m["hp"] = maxi(0, int(m["hp"]) - damage)
 	m["aggro"] = true
+	_pc.record_damage_dealt(damage)
 	_spawn_damage_number(m_body.global_position + Vector3(0.0, 2.3, 0.0), damage, is_crit)
 	var label_tag: String = custom_skill_name if not custom_skill_name.is_empty() else (str(_pc.skill.get("name", "清风剑法")) if is_skill else "普攻")
 	var crit_tag := "【暴击】" if is_crit else ""
@@ -579,10 +628,19 @@ func _apply_damage_to_monster(
 	_update_monster_label(m)
 	if m["hp"] <= 0:
 		_on_monster_killed(m)
+	elif (
+		bool(_pc.spirit_pet.get("unlocked", false))
+		and bool(_pc.spirit_pet.get("active", false))
+		and _pet_assist_cd <= 0.0
+		and not custom_skill_name.begins_with("灵兽")
+	):
+		_pet_assist_cd = 2.5
+		var pet_dmg := maxi(4, roundi(float(_pc.effective_stats()["attack"]) * 0.45))
+		_apply_damage_to_monster(idx, pet_dmg, false, "灵兽扑击", false)
 
 
 func _on_monster_killed(m: Dictionary) -> void:
-	m["respawn_timer"] = 8.0
+	m["respawn_timer"] = 3.0 if _current_map_id == "training_trial" else 8.0
 	m["aggro"] = false
 	m["body"].visible = false
 	m["collision"].disabled = true
@@ -591,7 +649,10 @@ func _on_monster_killed(m: Dictionary) -> void:
 		m["telegraph_ring"].queue_free()
 		m["telegraph_ring"] = null
 	m["telegraph_timer"] = 0.0
-	var xp_gain := int(m["xp"])
+	var xp_gain := int(m["xp"]) * (2 if _current_map_id == "training_trial" else 1)
+	if _current_map_id == "training_trial":
+		_trial_kills += 1
+		_hud_dirty = true
 	var lv_res := _pc.grant_xp(xp_gain)
 	var merit_gain := 120 if bool(m.get("is_boss", false)) else (25 if str(m["name"]) in ["山狼头领", "竹林巨兽", "苍狼王"] else 0)
 	if merit_gain > 0:
@@ -611,6 +672,8 @@ func _on_monster_killed(m: Dictionary) -> void:
 		_ui.show_toast("悬赏 [山狼悬赏] 已达成，请回城找曹彬领奖！", 3.2)
 	elif q_res.get("qianzhu_completed", false):
 		_ui.show_toast("任务 [千竹清剿] 已达成，请回报千竹守卫！", 3.2)
+	elif q_res.get("liuzheng_completed", false):
+		_ui.show_toast("任务 [柳正剿妖] 已达成，请回报柳正守卫！", 3.2)
 	elif q_res.get("daily_completed", false):
 		_ui.show_toast("每日修行已达成，可随时在门派面板交付领奖！", 3.2)
 
@@ -628,12 +691,17 @@ func _perform_interact() -> void:
 			_play_sfx("ui_confirm")
 			_ui.open_panel(npc["panel_id"], _pc)
 			return
-	# 3. Nearby Portal
+	# 3. Nearby Gather Node
+	for g: Dictionary in _gather_nodes:
+		if not bool(g.get("cooling", false)) and _player.global_position.distance_to(g["node"].global_position) <= 3.2:
+			_collect_gather_node(g)
+			return
+	# 4. Nearby Portal
 	for portal: Dictionary in _portals:
 		if _player.global_position.distance_to(portal["node"].global_position) <= 3.5:
 			_travel_to_map(str(portal["target_map_id"]))
 			return
-	_ui.show_toast("附近没有可拾取的战利品、NPC 或传送阵。")
+	_ui.show_toast("附近没有可拾取、采集、对话或传送的目标。")
 
 
 func _collect_loot_drop(idx: int) -> void:
@@ -726,9 +794,12 @@ func _monster_attack_player(m: Dictionary) -> void:
 
 func _respawn_monster(m: Dictionary) -> void:
 	m["hp"] = m["max_hp"]
+	m["attack"] = int(m.get("base_attack", m["attack"]))
+	m["enraged"] = false
 	m["aggro"] = false
 	m["body"].global_position = m["home"]
 	m["body"].visible = true
+	_update_monster_label(m)
 	m["collision"].disabled = false
 	m["label"].visible = true
 	_update_monster_label(m)
@@ -817,15 +888,22 @@ func _on_shop_sell(idx: int) -> void:
 		_ui.show_toast(res.get("error", "出售失败"))
 
 
-func _on_enhance_requested(slot: String) -> void:
-	var res := _pc.enhance_equipped(slot)
+func _on_enhance_requested(slot: String, use_charm: bool = false) -> void:
+	var res := _pc.enhance_equipped(slot, use_charm)
 	if res.get("ok", false):
-		_play_sfx("level_up")
-		_sync_weapon_visual()
-		_ui.show_toast("强化成功！%s 升至 +%d（花费 %d 两）" % [
-			res["item_name"], int(res["new_level"]), int(res["cost"])
-		])
-		_ui.add_log("刀剑笑强化：%s → +%d。" % [res["item_name"], int(res["new_level"])])
+		if res.get("success", false):
+			_play_sfx("level_up")
+			_sync_weapon_visual()
+			_ui.show_toast("强化成功！%s 升至 +%d（成功率 %d%%，花费 %d 两）" % [
+				res["item_name"], int(res["new_level"]), int(res.get("rate", 100)), int(res["cost"])
+			])
+			_ui.add_log("刀剑笑强化成功：%s → +%d。" % [res["item_name"], int(res["new_level"])])
+		else:
+			_play_sfx("hit")
+			_ui.show_toast("强化未成功（成功率 %d%%），装备完好无损，消耗强化石与 %d 两。" % [
+				int(res.get("rate", 50)), int(res["cost"])
+			])
+			_ui.add_log("刀剑笑强化失败：%s 维持 +%d。" % [res["item_name"], int(res["new_level"])])
 		_ui.refresh_open_panel(_pc)
 	else:
 		_ui.show_toast(res.get("error", "强化失败"))
@@ -842,6 +920,17 @@ func _on_socket_gem(slot: String, stone_id: String) -> void:
 		_ui.refresh_open_panel(_pc)
 	else:
 		_ui.show_toast(res.get("error", "合成失败"))
+
+
+func _on_unsocket_gems(slot: String) -> void:
+	var res := _pc.unsocket_gems(slot)
+	if res.get("ok", false):
+		_play_sfx("pickup")
+		_ui.show_toast("已拆解 %d 颗宝石并返还背包（花费 100 两）。" % int(res["returned"]))
+		_ui.add_log("刀剑笑拆解宝石：返还 %d 颗宝石。" % int(res["returned"]))
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "拆解失败"))
 
 
 func _update_safe_zone_regen(delta: float) -> void:
@@ -911,6 +1000,49 @@ func _on_advance_rank_4() -> void:
 		_ui.refresh_open_panel(_pc)
 	else:
 		_ui.show_toast(res.get("error", "四转晋级失败"))
+
+
+func _on_advance_higher_rank() -> void:
+	var res := _pc.advance_higher_rank()
+	if res.get("ok", false):
+		_play_sfx("level_up")
+		_ui.show_toast("%d转晋级成功！觉醒 [%s]！" % [int(res["rank"]), res["skill_name"]], 3.8)
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "高阶晋级失败"))
+
+
+func _on_promote_weapon_true() -> void:
+	var res := _pc.promote_weapon_true()
+	if res.get("ok", false):
+		_play_sfx("level_up")
+		_sync_weapon_visual()
+		_ui.show_toast("提真成功！获得 [%s +%d]！" % [res["new_weapon"], int(res["enhance_lv"])])
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "提真失败"))
+
+
+func _on_seal_enhance() -> void:
+	var res := _pc.seal_weapon_enhance()
+	if res.get("ok", false):
+		_play_sfx("ui_confirm")
+		_sync_weapon_visual()
+		_ui.show_toast("已封存武器强化 +%d，可更换武器后注入。" % int(res["stored"]))
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "封存失败"))
+
+
+func _on_apply_enhance() -> void:
+	var res := _pc.apply_sealed_enhance()
+	if res.get("ok", false):
+		_play_sfx("level_up")
+		_sync_weapon_visual()
+		_ui.show_toast("强化转移完成！当前武器强化 +%d！" % int(res["enhance_lv"]))
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "注入失败"))
 
 
 func _on_warehouse_deposit_silver(amount: int) -> void:
@@ -1014,6 +1146,28 @@ func _on_qianzhu_turn_in() -> void:
 		_ui.show_toast(res.get("error", ""))
 
 
+func _on_liuzheng_accept() -> void:
+	var res := _pc.accept_liuzheng_quest()
+	if res.get("ok", false):
+		_play_sfx("ui_confirm")
+		_ui.show_toast("已接取任务：柳正剿妖")
+		_ui.add_log("接取任务 [柳正剿妖]：击败 3 只高阶妖兽。")
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", ""))
+
+
+func _on_liuzheng_turn_in() -> void:
+	var res := _pc.turn_in_liuzheng_quest()
+	if res.get("ok", false):
+		_play_sfx("level_up" if res.get("leveled_up", false) else "pickup")
+		_ui.show_toast("柳正剿妖完成！获得 %d 经验、%d 两与镇关玉佩！" % [int(res["xp"]), int(res["silver"])], 3.4)
+		_ui.add_log("交付柳正剿妖，获得镇关玉佩。")
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", ""))
+
+
 func _on_sect_join(sect_name: String) -> void:
 	var res := _pc.join_or_create_sect(sect_name)
 	if res.get("ok", false):
@@ -1055,9 +1209,238 @@ func _on_sect_redeem(item_id: String) -> void:
 		_ui.show_toast(res.get("error", "兑换失败"))
 
 
-func _travel_to_map(target_map_id: String) -> void:
-	if not target_map_id in ["xuanbo_world", "qianzhu_ridge", "boss_sanctum"] or target_map_id == _current_map_id:
+func _on_craft_recipe(recipe_id: String) -> void:
+	var res := _pc.craft_recipe(recipe_id)
+	if res.get("ok", false):
+		_play_sfx("level_up")
+		_ui.show_toast("炼制成功：获得 %s ×%d！" % [res["output_name"], int(res["qty"])])
+		_ui.add_log("生活炼制：%s ×%d。" % [res["output_name"], int(res["qty"])])
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "炼制失败"))
+
+
+func _on_pet_unlock() -> void:
+	var res := _pc.unlock_spirit_pet()
+	if res.get("ok", false):
+		_play_sfx("level_up")
+		_sync_spirit_pet_visual()
+		_ui.show_toast("成功契约 [%s]！攻击 +6，生命上限 +30！" % res["name"])
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "契约失败"))
+
+
+func _on_pet_toggle() -> void:
+	var res := _pc.toggle_spirit_pet()
+	if res.get("ok", false):
+		_play_sfx("ui_confirm")
+		_sync_spirit_pet_visual()
+		_ui.show_toast("已召唤苍狼灵宠！" if res["active"] else "已收回苍狼灵宠。")
+		_ui.refresh_open_panel(_pc)
+
+
+func _on_pet_ride() -> void:
+	var res := _pc.toggle_pet_riding()
+	if res.get("ok", false):
+		_play_sfx("ui_confirm")
+		_sync_spirit_pet_visual()
+		_ui.show_toast("已骑乘苍狼灵宠（移速提升）！" if res["riding"] else "已下骑。")
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "操作失败"))
+
+
+func _on_achievement_claim(ach_id: String) -> void:
+	var res := _pc.claim_achievement(ach_id)
+	if res.get("ok", false):
+		_play_sfx("level_up")
+		_ui.show_toast("成就达成！领取奖励：%s！" % res["reward"])
+		_ui.add_log("领取成就奖励：%s。" % res["reward"])
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "领取失败"))
+
+
+func _on_chat_message_submitted(channel: String, text: String) -> void:
+	if text == "/clear":
+		_ui.clear_log()
+		_ui.add_log("聊天记录已清空。")
 		return
+	if text == "/help":
+		_ui.add_log("可用指令：/clear 清屏  |  /help 帮助")
+		return
+	_play_sfx("ui_confirm")
+	_ui.add_log("[%s] %s：%s" % [channel, _pc.identity.get("name", "侠士"), text])
+
+
+func _on_customization_apply(draft: Dictionary) -> void:
+	var res := _pc.apply_customization_draft(draft)
+	if res.get("ok", false):
+		_sync_weapon_visual()
+		_save_progress(false)
+		_ui.show_toast("角色参数配置已应用并保存（修订 %d）。" % int(res.get("revision", 0)))
+		_ui.add_log("角色参数配置已应用（修订 %d）。" % int(res.get("revision", 0)))
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(str(res.get("error", "配置应用失败")))
+
+
+func _on_customization_clear_overrides() -> void:
+	var res := _pc.clear_all_stat_overrides()
+	if res.get("ok", false):
+		_save_progress(false)
+		_ui.show_toast("已清除全部属性覆盖，恢复规则计算值。")
+		_ui.refresh_open_panel(_pc)
+
+
+func _on_customization_import(preset: Dictionary) -> void:
+	var res := _pc.import_customization_preset(preset)
+	if res.get("ok", false):
+		_sync_weapon_visual()
+		_save_progress(false)
+		_ui.show_toast("配置方案已校验导入并保存（修订 %d）。" % int(res.get("revision", 0)))
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(str(res.get("error", "配置导入失败")))
+
+
+func apply_runtime_settings(settings: Dictionary) -> void:
+	if settings.has("camera_distance"):
+		camera_distance = float(settings["camera_distance"])
+		_update_camera()
+	if _ui != null:
+		_ui.show_toast("系统设置已热更新（镜头 %.0f 米）" % camera_distance)
+
+
+func _build_spirit_pet() -> void:
+	_pet_node = Node3D.new()
+	_pet_node.name = "SpiritPet"
+	if DisplayServer.get_name() != "headless":
+		var scene := load(WOLF_MODEL_PATH) as PackedScene
+		if scene != null:
+			var model := scene.instantiate() as Node3D
+			if model != null:
+				model.scale = Vector3.ONE * 0.48
+				_pet_node.add_child(model)
+	var lbl := Label3D.new()
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.text = "苍狼灵宠"
+	lbl.font = _cached_font if _cached_font != null else (load(FONT_PATH) as Font)
+	lbl.font_size = 28
+	lbl.modulate = Color("#8ef0d0")
+	lbl.position = Vector3(0.0, 1.35, 0.0)
+	_pet_node.add_child(lbl)
+	_pet_node.visible = false
+	add_child(_pet_node)
+
+
+func _sync_spirit_pet_visual() -> void:
+	if _pet_node == null or _pc == null:
+		return
+	var active := bool(_pc.spirit_pet.get("unlocked", false)) and bool(_pc.spirit_pet.get("active", false))
+	_pet_node.visible = active
+	if active and _player != null:
+		_pet_node.global_position = _player.global_position + Vector3(1.4, 0.0, 1.0)
+
+
+func _update_spirit_pet_follow(delta: float) -> void:
+	if _pet_node == null or not _pet_node.visible or _player == null:
+		return
+	var target_pos := _player.global_position + Vector3(1.3, 0.0, 0.9)
+	_pet_node.global_position = _pet_node.global_position.lerp(target_pos, clampf(delta * 5.0, 0.0, 1.0))
+
+
+func _collect_gather_node(g: Dictionary) -> void:
+	var item_id: String = str(g["item_id"])
+	_pc.add_item(item_id, 1)
+	g["cooling"] = true
+	g["cooldown"] = 10.0
+	g["node"].visible = false
+	_play_sfx("pickup")
+	var item_name := str(PlayableCharacter.ITEM_CATALOG.get(item_id, {}).get("name", item_id))
+	_ui.show_toast("采集成功：获得 %s ×1" % item_name)
+	_ui.add_log("野外采集：%s ×1。" % item_name)
+
+
+func _update_gather_nodes(delta: float) -> void:
+	for g: Dictionary in _gather_nodes:
+		if bool(g.get("cooling", false)):
+			g["cooldown"] = float(g["cooldown"]) - delta
+			if float(g["cooldown"]) <= 0.0:
+				g["cooling"] = false
+				g["node"].visible = true
+
+
+func _update_training_trial(delta: float) -> void:
+	if _current_map_id != "training_trial":
+		return
+	_trial_timer -= delta
+	if _trial_timer <= 0.0:
+		_finish_training_trial()
+		_travel_to_map("xuanbo_world")
+
+
+func _finish_training_trial() -> void:
+	if _trial_kills <= 0:
+		return
+	var bonus_silver := _trial_kills * 50
+	var bonus_xp := _trial_kills * 40
+	_pc.silver += bonus_silver
+	_pc.grant_xp(bonus_xp)
+	if _trial_kills > _pc.training_gate_best_kills:
+		_pc.training_gate_best_kills = _trial_kills
+	_play_sfx("level_up")
+	if _ui != null:
+		_ui.show_toast("修炼之门结算：击杀 %d 只，奖励 %d 两 + %d 经验！" % [_trial_kills, bonus_silver, bonus_xp], 3.8)
+		_ui.add_log("修炼之门结算：击杀 %d，奖励 %d 两 + %d 经验。" % [_trial_kills, bonus_silver, bonus_xp])
+	_trial_kills = 0
+
+
+func _spawn_gather_node(title: String, item_id: String, pos: Vector3, color: Color) -> void:
+	var node := Node3D.new()
+	node.position = pos
+	if DisplayServer.get_name() != "headless":
+		var mesh_inst := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.25
+		cyl.bottom_radius = 0.38
+		cyl.height = 0.55
+		mesh_inst.mesh = cyl
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = color
+		mat.emission_enabled = true
+		mat.emission = color
+		mat.emission_energy_multiplier = 0.7
+		mesh_inst.material_override = mat
+		mesh_inst.position.y = 0.28
+		node.add_child(mesh_inst)
+	var lbl := Label3D.new()
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.text = "%s\n[F 采集]" % title
+	lbl.font = _cached_font if _cached_font != null else (load(FONT_PATH) as Font)
+	lbl.font_size = 32
+	lbl.modulate = color.lightened(0.35)
+	lbl.position = Vector3(0.0, 1.35, 0.0)
+	node.add_child(lbl)
+	_map_content_root.add_child(node)
+	_gather_nodes.append({"title": title, "item_id": item_id, "node": node, "cooling": false, "cooldown": 0.0})
+
+
+func _map_display_name(map_id: String) -> String:
+	match map_id:
+		"qianzhu_ridge": return "千竹岭"
+		"boss_sanctum": return "秘境首领殿"
+		"training_trial": return "修炼之门"
+		"liuzheng_pass": return "柳正关"
+		_: return "泫勃派"
+
+
+func _travel_to_map(target_map_id: String) -> void:
+	if not target_map_id in ["xuanbo_world", "qianzhu_ridge", "boss_sanctum", "training_trial", "liuzheng_pass"] or target_map_id == _current_map_id:
+		return
+	if _current_map_id == "training_trial":
+		_finish_training_trial()
 	_current_map_id = target_map_id
 	_load_map_contents(_current_map_id)
 	_player.global_position = Vector3(0.0, 0.0, 12.0)
@@ -1067,7 +1450,7 @@ func _travel_to_map(target_map_id: String) -> void:
 	_play_sfx("ui_confirm")
 	if _ui != null:
 		_ui.close_panel()
-		var map_cn := "千竹岭" if _current_map_id == "qianzhu_ridge" else ("秘境首领殿" if _current_map_id == "boss_sanctum" else "泫勃派")
+		var map_cn := _map_display_name(_current_map_id)
 		_ui.show_toast("已进入 %s" % map_cn, 2.8)
 		_ui.add_log("传送至 %s。" % map_cn)
 
@@ -1076,13 +1459,22 @@ func _load_map_contents(map_id: String) -> void:
 	_npcs.clear()
 	_monsters.clear()
 	_portals.clear()
+	_gather_nodes.clear()
 	for drop: Dictionary in _loot_drops:
 		if drop.get("node") != null:
 			drop["node"].queue_free()
 	_loot_drops.clear()
 	for child: Node in _map_content_root.get_children():
 		child.queue_free()
-	if map_id == "boss_sanctum":
+	if map_id == "training_trial":
+		_trial_timer = 60.0
+		_trial_kills = 0
+		_spawn_monster("试炼竹妖", BAMBOO_BEAST_MODEL_PATH, Vector3(-5.0, 0.0, -8.0), 85, 11, 60, 45, "material_enhance_stone")
+		_spawn_monster("试炼竹妖", BAMBOO_BEAST_MODEL_PATH, Vector3(5.0, 0.0, -8.0), 85, 11, 60, 45, "gather_spirit_herb")
+		_spawn_monster("试炼恶狼", WOLF_MODEL_PATH, Vector3(-4.0, 0.0, -16.0), 110, 14, 80, 60, "stone_diamond")
+		_spawn_monster("试炼恶狼", WOLF_MODEL_PATH, Vector3(4.0, 0.0, -16.0), 110, 14, 80, 60, "stone_cold_jade")
+		_spawn_portal("退出修炼之门", "xuanbo_world", Vector3(0.0, 0.0, 16.0))
+	elif map_id == "boss_sanctum":
 		_spawn_monster("玄冥魔将", WOLF_MODEL_PATH, Vector3(0.0, 0.0, -16.0), 420, 26, 320, 350, "weapon_sword_xuanming", true)
 		_spawn_portal("返回千竹岭", "qianzhu_ridge", Vector3(0.0, 0.0, 16.0))
 	elif map_id == "qianzhu_ridge":
@@ -1091,12 +1483,32 @@ func _load_map_contents(map_id: String) -> void:
 		_spawn_monster("竹林巨兽", BAMBOO_BEAST_MODEL_PATH, Vector3(6.5, 0.0, -15.0), 150, 18, 110, 85, "loot_bamboo_core")
 		_spawn_monster("苍狼王", WOLF_MODEL_PATH, Vector3(-4.5, 0.0, -24.0), 190, 22, 150, 110, "material_enhance_stone")
 		_spawn_monster("苍狼王", WOLF_MODEL_PATH, Vector3(5.5, 0.0, -26.0), 190, 22, 150, 120, "material_enhance_stone")
+		_spawn_gather_node("玄铁矿脉", "gather_iron_ore", Vector3(-10.0, 0.0, -6.0), Color("#7f8fa6"))
+		_spawn_gather_node("玄铁矿脉", "gather_iron_ore", Vector3(10.0, 0.0, -18.0), Color("#7f8fa6"))
+		_spawn_gather_node("灵草丛", "gather_spirit_herb", Vector3(-9.0, 0.0, -18.0), Color("#2ed573"))
 		_spawn_portal("返回泫勃派", "xuanbo_world", Vector3(0.0, 0.0, 16.0))
+		_spawn_portal("秘境首领殿", "boss_sanctum", Vector3(0.0, 0.0, -32.0))
+	elif map_id == "liuzheng_pass":
+		_spawn_npc("银娇龙（行脚补给）", "npc_shop", Vector3(-4.5, 0.0, 10.0), CAO_BIN_MODEL_PATH, Color("#e8c373"))
+		_spawn_npc("卫青（柳正守卫）", "npc_liuzheng", Vector3(4.5, 0.0, 10.0), CAO_BIN_MODEL_PATH, Color("#e88c73"))
+		_spawn_monster("血狼妖", WOLF_MODEL_PATH, Vector3(-6.0, 0.0, -10.0), 240, 26, 185, 140, "ring_liuzheng_blood")
+		_spawn_monster("铁甲竹魔", BAMBOO_BEAST_MODEL_PATH, Vector3(6.0, 0.0, -12.0), 280, 28, 210, 155, "armor_liuzheng_plate")
+		_spawn_monster("铁甲竹魔", BAMBOO_BEAST_MODEL_PATH, Vector3(-5.0, 0.0, -22.0), 280, 28, 210, 155, "stone_cold_jade")
+		_spawn_monster("柳正镇关兽", WOLF_MODEL_PATH, Vector3(0.0, 0.0, -26.0), 360, 32, 280, 220, "material_luck_charm", true)
+		_spawn_gather_node("玄铁矿脉", "gather_iron_ore", Vector3(-10.0, 0.0, -6.0), Color("#7f8fa6"))
+		_spawn_gather_node("灵草丛", "gather_spirit_herb", Vector3(10.0, 0.0, -6.0), Color("#2ed573"))
+		_spawn_portal("返回泫勃派", "xuanbo_world", Vector3(0.0, 0.0, 16.0))
+		_spawn_portal("前往千竹岭", "qianzhu_ridge", Vector3(8.5, 0.0, 12.0))
 		_spawn_portal("秘境首领殿", "boss_sanctum", Vector3(0.0, 0.0, -32.0))
 	else:
 		_build_npcs()
 		_build_monsters()
+		_spawn_gather_node("灵草丛", "gather_spirit_herb", Vector3(-10.0, 0.0, -6.0), Color("#2ed573"))
+		_spawn_gather_node("翠竹林", "gather_bamboo_shoot", Vector3(10.0, 0.0, -6.0), Color("#7bed9f"))
+		_spawn_gather_node("玄铁矿", "gather_iron_ore", Vector3(-10.5, 0.0, -16.0), Color("#7f8fa6"))
 		_spawn_portal("前往千竹岭", "qianzhu_ridge", Vector3(0.0, 0.0, -32.0))
+		_spawn_portal("前往柳正关", "liuzheng_pass", Vector3(-9.5, 0.0, 12.0))
+		_spawn_portal("修炼之门", "training_trial", Vector3(9.5, 0.0, 12.0))
 
 
 func _spawn_portal(title: String, target_map_id: String, pos: Vector3) -> void:
@@ -1151,10 +1563,14 @@ func _refresh_hud() -> void:
 	var in_safe := _player.global_position.z >= SAFE_ZONE_Z
 	_update_bgm(in_safe)
 	var zone_text := ""
-	if _current_map_id == "qianzhu_ridge":
+	if _current_map_id == "training_trial":
+		zone_text = "修炼之门 · 剩余 %.0f 秒 · 击杀 %d" % [_trial_timer, _trial_kills]
+	elif _current_map_id == "qianzhu_ridge":
 		zone_text = "千竹岭 · 营地安全区" if in_safe else "千竹岭 · 深林险地"
 	elif _current_map_id == "boss_sanctum":
 		zone_text = "秘境首领殿 · 入口安全区" if in_safe else "秘境首领殿 · 首领祭坛"
+	elif _current_map_id == "liuzheng_pass":
+		zone_text = "柳正关 · 关隘安全区" if in_safe else "柳正关 · 高阶妖兽区"
 	else:
 		zone_text = "泫勃派 · 城区安全区" if in_safe else "泫勃派 · 郊外演武林"
 	var target_info := {}
@@ -1224,40 +1640,107 @@ func _sync_weapon_visual() -> void:
 	var enhance_lv := int(_pc.equipment_enhance.get("weapon", 0))
 	if _weapon_mesh != null:
 		match class_id:
-			"blade":
+			"blade", "han_feiguan":
 				_weapon_mesh.scale = Vector3(1.55, 1.0, 1.15)
-			"spear":
+			"spear", "lu_fenglang":
 				_weapon_mesh.scale = Vector3(0.85, 1.45, 0.85)
-			"archer":
+			"archer", "assassin":
 				_weapon_mesh.scale = Vector3(0.75, 0.85, 0.75)
 			_:
 				_weapon_mesh.scale = Vector3.ONE
 	var class_edge := Color("#36efc0")
 	var class_blade := Color("#4a3d2f")
 	match class_id:
-		"blade":
+		"blade", "han_feiguan":
 			class_edge = Color("#ff9f43")
 			class_blade = Color("#5c3a21")
-		"spear":
+		"spear", "lu_fenglang":
 			class_edge = Color("#ff5e57")
 			class_blade = Color("#632b2b")
-		"physician":
+		"physician", "musician":
 			class_edge = Color("#2ed573")
 			class_blade = Color("#2e5945")
-		"archer":
+		"archer", "mei_liuzhen":
 			class_edge = Color("#48dbfb")
 			class_blade = Color("#2c4c5e")
+		"assassin", "zhen_fengbai":
+			class_edge = Color("#c56cf0")
+			class_blade = Color("#3a284f")
+		"fighter":
+			class_edge = Color("#ffdd59")
+			class_blade = Color("#5e4d23")
+		"tan_hualing":
+			class_edge = Color("#70a1ff")
+			class_blade = Color("#2c3f63")
+		"dongling_shennv":
+			class_edge = Color("#f8efb2")
+			class_blade = Color("#5e5638")
 	if _weapon_blade_material != null:
 		_weapon_blade_material.albedo_color = (
-			Color("#b88cff") if weapon_id == "weapon_sword_xuanming"
-			else (Color("#8ab4b0") if weapon_id == "weapon_sword_iron" else class_blade)
+			Color("#ffdf73") if weapon_id == "weapon_sword_true_xuanming"
+			else (Color("#b88cff") if weapon_id == "weapon_sword_xuanming"
+			else (Color("#8ab4b0") if weapon_id == "weapon_sword_iron" else class_blade))
 		)
 		_weapon_blade_material.emission_energy_multiplier = 0.25 + float(enhance_lv) * 0.18
 	_weapon_edge_material.emission = (
-		Color("#c77dff") if weapon_id == "weapon_sword_xuanming"
-		else (Color("#ffd97d") if enhance_lv >= 4 else (Color("#66ffd6") if weapon_id == "weapon_sword_iron" and class_id == "sword" else class_edge))
+		Color("#fff3a1") if weapon_id == "weapon_sword_true_xuanming"
+		else (Color("#c77dff") if weapon_id == "weapon_sword_xuanming"
+		else (Color("#ffd97d") if enhance_lv >= 4 else (Color("#66ffd6") if weapon_id == "weapon_sword_iron" and class_id == "sword" else class_edge)))
 	)
 	_weapon_edge_material.emission_energy_multiplier = 0.65 + float(enhance_lv) * 0.45
+	_sync_class_weapon_addon(class_id, class_edge)
+
+
+func _sync_class_weapon_addon(class_id: String, class_edge: Color) -> void:
+	if _weapon_mesh == null:
+		return
+	var old_addon := _weapon_mesh.get_node_or_null("ClassWeaponAddon")
+	if old_addon != null:
+		old_addon.queue_free()
+	var addon := Node3D.new()
+	addon.name = "ClassWeaponAddon"
+	var mat := _make_vfx_material(class_edge, 1.3)
+	if class_id in ["blade", "han_feiguan", "fighter"]:
+		# 刀客：加厚宽背重刀刃饰片
+		var spine := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(0.08, 0.72, 0.18)
+		spine.mesh = box
+		spine.position = Vector3(0.04, 0.42, 0.0)
+		spine.material_override = mat
+		addon.add_child(spine)
+	elif class_id in ["spear", "lu_fenglang"]:
+		# 枪客：长枪尖刺枪头与枪缨环
+		var tip := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.005
+		cone.bottom_radius = 0.06
+		cone.height = 0.42
+		tip.mesh = cone
+		tip.position = Vector3(0.0, 0.92, 0.0)
+		tip.material_override = mat
+		addon.add_child(tip)
+	elif class_id in ["physician", "dongling_shennv", "musician"]:
+		# 医师：法杖顶端悬浮灵珠
+		var orb := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 0.09
+		sphere.height = 0.18
+		orb.mesh = sphere
+		orb.position = Vector3(0.0, 0.82, 0.0)
+		orb.material_override = mat
+		addon.add_child(orb)
+	else:
+		# 剑客：剑柄护手灵光环
+		var guard := MeshInstance3D.new()
+		var torus := TorusMesh.new()
+		torus.inner_radius = 0.05
+		torus.outer_radius = 0.09
+		guard.mesh = torus
+		guard.position = Vector3(0.0, 0.14, 0.0)
+		guard.material_override = mat
+		addon.add_child(guard)
+	_weapon_mesh.add_child(addon)
 
 
 func _animate_monster_hit(m: Dictionary) -> void:
@@ -1305,39 +1788,134 @@ func _spawn_sword_aura(target_pos: Vector3, tier: int = 1) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	var class_id: String = str(_pc.identity.get("class_id", "sword"))
-	var aura := MeshInstance3D.new()
-	var mesh := BoxMesh.new()
-	if class_id == "archer":
-		mesh.size = Vector3(0.24, 0.16, 1.55)
-	elif class_id == "blade":
-		mesh.size = Vector3(2.2 + float(tier) * 0.25, 0.18, 0.65)
+	var aura_color := _class_aura_color(class_id)
+	var mat := _make_vfx_material(aura_color, 2.2 + float(tier) * 0.35)
+	var root := Node3D.new()
+	var start_pos := _player.global_position + Vector3(0.0, 1.0, 0.0)
+	root.global_position = start_pos
+	var dir := target_pos - _player.global_position
+	dir.y = 0.0
+	var yaw := atan2(dir.x, dir.z) if dir.length_squared() > 0.001 else 0.0
+	root.rotation.y = yaw
+
+	if class_id in ["spear", "lu_fenglang"]:
+		# 枪客：赤红穿刺枪芒（尖锥突刺 + 环绕气旋）
+		var lance := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.02
+		cone.bottom_radius = 0.22 + float(tier) * 0.03
+		cone.height = 1.9 + float(tier) * 0.25
+		lance.mesh = cone
+		lance.rotation_degrees.x = 90.0
+		lance.material_override = mat
+		root.add_child(lance)
+		_spawn_vfx_ring(target_pos, aura_color, 1.4 + float(tier) * 0.35, 0.28)
+	elif class_id in ["blade", "han_feiguan", "fighter"]:
+		# 刀客/格斗家：厚重裂地刀罡 + 震地冲击波环
+		var cleave := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(2.4 + float(tier) * 0.3, 0.22, 0.72)
+		cleave.mesh = box
+		cleave.rotation_degrees.z = -14.0
+		cleave.material_override = mat
+		root.add_child(cleave)
+		_spawn_vfx_ring(target_pos, aura_color, 2.2 + float(tier) * 0.5, 0.34)
+	elif class_id in ["physician", "dongling_shennv", "musician"]:
+		# 医师/乐师：翠绿莲华法球 + 脚下治愈光柱与扩散法阵
+		var orb := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 0.32 + float(tier) * 0.06
+		sphere.height = sphere.radius * 2.0
+		orb.mesh = sphere
+		orb.material_override = mat
+		root.add_child(orb)
+		_spawn_heal_pillar(_player.global_position, aura_color, tier)
+		_spawn_vfx_ring(target_pos, aura_color, 1.8 + float(tier) * 0.4, 0.32)
 	else:
-		mesh.size = Vector3(1.6 + float(tier) * 0.25, 0.14, 0.5)
-	aura.mesh = mesh
-	var mat := StandardMaterial3D.new()
-	var aura_color := Color("#54e6b8")
+		# 剑客/刺客/弓手等：交叉双道剑气飞刃 / 疾影箭矢
+		var primary := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		if class_id in ["archer", "mei_liuzhen"]:
+			box.size = Vector3(0.24, 0.16, 1.65 + float(tier) * 0.2)
+		else:
+			box.size = Vector3(1.6 + float(tier) * 0.25, 0.14, 0.5)
+		primary.mesh = box
+		primary.material_override = mat
+		root.add_child(primary)
+		if not class_id in ["archer", "mei_liuzhen"]:
+			var secondary := MeshInstance3D.new()
+			secondary.mesh = box
+			secondary.rotation_degrees.z = 26.0
+			secondary.material_override = mat
+			root.add_child(secondary)
+		if tier >= 2:
+			_spawn_vfx_ring(target_pos, aura_color, 1.7 + float(tier) * 0.4, 0.3)
+
+	add_child(root)
+	var tween := create_tween()
+	tween.tween_property(root, "global_position", target_pos + Vector3(0.0, 1.0, 0.0), 0.22)
+	tween.parallel().tween_property(mat, "albedo_color:a", 0.0, 0.24)
+	tween.tween_callback(root.queue_free)
+
+
+func _class_aura_color(class_id: String) -> Color:
 	match class_id:
-		"blade": aura_color = Color("#ff9f43")
-		"spear": aura_color = Color("#ff5e57")
-		"physician": aura_color = Color("#2ed573")
-		"archer": aura_color = Color("#48dbfb")
+		"blade", "han_feiguan": return Color("#ff9f43")
+		"spear", "lu_fenglang": return Color("#ff5e57")
+		"physician", "musician": return Color("#2ed573")
+		"archer", "mei_liuzhen": return Color("#48dbfb")
+		"assassin", "zhen_fengbai": return Color("#c56cf0")
+		"fighter": return Color("#ffdd59")
+		"tan_hualing": return Color("#70a1ff")
+		"dongling_shennv": return Color("#f8efb2")
+		_: return Color("#54e6b8")
+
+
+func _make_vfx_material(aura_color: Color, energy: float) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
 	mat.albedo_color = aura_color.lightened(0.2)
 	mat.emission_enabled = true
 	mat.emission = aura_color
-	mat.emission_energy_multiplier = 2.2 + float(tier) * 0.35
+	mat.emission_energy_multiplier = energy
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	aura.material_override = mat
-	var start_pos := _player.global_position + Vector3(0.0, 1.0, 0.0)
-	aura.global_position = start_pos
-	var dir := (target_pos - _player.global_position)
-	dir.y = 0.0
-	if dir.length_squared() > 0.001:
-		aura.rotation.y = atan2(dir.x, dir.z)
-	add_child(aura)
+	return mat
+
+
+func _spawn_vfx_ring(center: Vector3, aura_color: Color, target_radius: float, duration: float) -> void:
+	var ring := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 1.0
+	cyl.bottom_radius = 1.0
+	cyl.height = 0.08
+	ring.mesh = cyl
+	var mat := _make_vfx_material(aura_color, 1.9)
+	mat.albedo_color.a = 0.72
+	ring.material_override = mat
+	ring.global_position = Vector3(center.x, 0.12, center.z)
+	ring.scale = Vector3(0.35, 1.0, 0.35)
+	add_child(ring)
 	var tween := create_tween()
-	tween.tween_property(aura, "global_position", target_pos + Vector3(0.0, 1.0, 0.0), 0.22)
-	tween.parallel().tween_property(mat, "albedo_color:a", 0.0, 0.24)
-	tween.tween_callback(aura.queue_free)
+	tween.tween_property(ring, "scale", Vector3(target_radius, 1.0, target_radius), duration)
+	tween.parallel().tween_property(mat, "albedo_color:a", 0.0, duration)
+	tween.tween_callback(ring.queue_free)
+
+
+func _spawn_heal_pillar(center: Vector3, aura_color: Color, tier: int) -> void:
+	var pillar := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.65 + float(tier) * 0.1
+	cyl.bottom_radius = 0.85 + float(tier) * 0.1
+	cyl.height = 2.4
+	pillar.mesh = cyl
+	var mat := _make_vfx_material(aura_color, 1.6)
+	mat.albedo_color.a = 0.42
+	pillar.material_override = mat
+	pillar.global_position = Vector3(center.x, 1.2, center.z)
+	add_child(pillar)
+	var tween := create_tween()
+	tween.tween_property(pillar, "scale", Vector3(1.35, 1.25, 1.35), 0.35)
+	tween.parallel().tween_property(mat, "albedo_color:a", 0.0, 0.35)
+	tween.tween_callback(pillar.queue_free)
 
 
 func _spawn_loot_drop(pos: Vector3, silver_amount: int, item_id: String) -> void:
@@ -1377,13 +1955,19 @@ func _build_ui() -> void:
 	_ui.quest_turn_in_requested.connect(_on_quest_turn_in)
 	_ui.shop_buy_requested.connect(_on_shop_buy)
 	_ui.shop_sell_requested.connect(_on_shop_sell)
-	_ui.enhance_requested.connect(_on_enhance_requested)
+	_ui.enhance_requested.connect(_on_enhance_requested.bind(false))
+	_ui.enhance_with_charm_requested.connect(_on_enhance_requested.bind(true))
 	_ui.socket_gem_requested.connect(_on_socket_gem)
+	_ui.unsocket_gems_requested.connect(_on_unsocket_gems)
 	_ui.return_to_town_requested.connect(_return_to_town)
 	_ui.advance_rank_requested.connect(_on_advance_rank)
 	_ui.advance_rank_2_requested.connect(_on_advance_rank_2)
 	_ui.advance_rank_3_requested.connect(_on_advance_rank_3)
 	_ui.advance_rank_4_requested.connect(_on_advance_rank_4)
+	_ui.advance_higher_rank_requested.connect(_on_advance_higher_rank)
+	_ui.promote_weapon_true_requested.connect(_on_promote_weapon_true)
+	_ui.seal_enhance_requested.connect(_on_seal_enhance)
+	_ui.apply_enhance_requested.connect(_on_apply_enhance)
 	_ui.warehouse_deposit_silver_requested.connect(_on_warehouse_deposit_silver)
 	_ui.warehouse_withdraw_silver_requested.connect(_on_warehouse_withdraw_silver)
 	_ui.warehouse_deposit_item_requested.connect(_on_warehouse_deposit_item)
@@ -1393,11 +1977,22 @@ func _build_ui() -> void:
 	_ui.bounty_turn_in_requested.connect(_on_bounty_turn_in)
 	_ui.qianzhu_accept_requested.connect(_on_qianzhu_accept)
 	_ui.qianzhu_turn_in_requested.connect(_on_qianzhu_turn_in)
+	_ui.liuzheng_accept_requested.connect(_on_liuzheng_accept)
+	_ui.liuzheng_turn_in_requested.connect(_on_liuzheng_turn_in)
 	_ui.map_travel_requested.connect(_travel_to_map)
 	_ui.sect_join_requested.connect(_on_sect_join)
 	_ui.daily_practice_accept_requested.connect(_on_daily_practice_accept)
 	_ui.daily_practice_turn_in_requested.connect(_on_daily_practice_turn_in)
 	_ui.sect_redeem_requested.connect(_on_sect_redeem)
+	_ui.craft_recipe_requested.connect(_on_craft_recipe)
+	_ui.pet_unlock_requested.connect(_on_pet_unlock)
+	_ui.pet_toggle_requested.connect(_on_pet_toggle)
+	_ui.pet_ride_requested.connect(_on_pet_ride)
+	_ui.achievement_claim_requested.connect(_on_achievement_claim)
+	_ui.chat_message_submitted.connect(_on_chat_message_submitted)
+	_ui.customization_apply_requested.connect(_on_customization_apply)
+	_ui.customization_clear_overrides_requested.connect(_on_customization_clear_overrides)
+	_ui.customization_import_requested.connect(_on_customization_import)
 	add_child(_ui)
 
 
@@ -1629,6 +2224,8 @@ func _spawn_monster(
 		"hp": max_hp,
 		"max_hp": max_hp,
 		"attack": attack,
+		"base_attack": attack,
+		"enraged": false,
 		"xp": xp,
 		"silver": silver,
 		"loot_id": loot_id,
@@ -1648,6 +2245,16 @@ func _spawn_monster(
 
 
 func _update_boss_telegraph(m: Dictionary, delta: float, player_pos: Vector3) -> void:
+	if not bool(m.get("enraged", false)) and int(m["hp"]) > 0 and int(m["hp"]) * 2 <= int(m["max_hp"]):
+		m["enraged"] = true
+		m["attack"] = roundi(float(m.get("base_attack", m["attack"])) * 1.25)
+		m["telegraph_cd"] = minf(float(m.get("telegraph_cd", 4.5)), 2.0)
+		_update_monster_label(m)
+		if _ui != null:
+			_ui.show_toast("警告：%s 气血过半，进入【狂暴二阶段】！" % m["name"], 2.8)
+			_ui.add_log("%s 进入狂暴二阶段，攻击力提升至 %d！" % [m["name"], int(m["attack"])])
+	var enraged: bool = bool(m.get("enraged", false))
+	var hit_radius := 4.8 if enraged else 4.0
 	if float(m.get("telegraph_timer", 0.0)) > 0.0:
 		m["telegraph_timer"] = float(m["telegraph_timer"]) - delta
 		if float(m["telegraph_timer"]) <= 0.0:
@@ -1656,9 +2263,12 @@ func _update_boss_telegraph(m: Dictionary, delta: float, player_pos: Vector3) ->
 				ring.queue_free()
 				m["telegraph_ring"] = null
 			var center: Vector3 = m["telegraph_pos"]
-			if player_pos.distance_to(center) <= 4.0:
+			if DisplayServer.get_name() != "headless":
+				_spawn_vfx_ring(center, Color("#ff3b30"), hit_radius, 0.35)
+			if player_pos.distance_to(center) <= hit_radius:
 				var eff := _pc.effective_stats()
-				var boss_dmg := maxi(6, roundi(float(m["attack"]) * 1.6) - int(eff["defense"]) / 3)
+				var mult := 1.85 if enraged else 1.6
+				var boss_dmg := maxi(6, roundi(float(m["attack"]) * mult) - int(eff["defense"]) / 3)
 				_pc.hp = maxi(0, _pc.hp - boss_dmg)
 				_play_sfx("hurt")
 				_ui.add_log("%s 蓄力重击命中！受到 %d 点重伤！" % [m["name"], boss_dmg])
@@ -1674,8 +2284,8 @@ func _update_boss_telegraph(m: Dictionary, delta: float, player_pos: Vector3) ->
 		return
 	m["telegraph_cd"] = float(m.get("telegraph_cd", 4.5)) - delta
 	if float(m["telegraph_cd"]) <= 0.0:
-		m["telegraph_cd"] = 6.0
-		m["telegraph_timer"] = 1.5
+		m["telegraph_cd"] = 4.2 if enraged else 6.0
+		m["telegraph_timer"] = 1.35 if enraged else 1.5
 		m["telegraph_pos"] = player_pos
 		_ui.show_toast("警告：%s 正在蓄力重击，快离开红圈！" % m["name"], 2.0)
 		if DisplayServer.get_name() != "headless":
@@ -1697,7 +2307,8 @@ func _update_boss_telegraph(m: Dictionary, delta: float, player_pos: Vector3) ->
 
 func _update_monster_label(m: Dictionary) -> void:
 	var lbl: Label3D = m["label"]
-	lbl.text = "%s\n%d / %d" % [m["name"], int(m["hp"]), int(m["max_hp"])]
+	var prefix := "[狂暴] " if bool(m.get("enraged", false)) else ""
+	lbl.text = "%s%s\n%d / %d" % [prefix, m["name"], int(m["hp"]), int(m["max_hp"])]
 
 
 func _update_camera() -> void:

@@ -383,6 +383,8 @@ func _apply_session_settings(settings: Dictionary) -> void:
 		return
 	_session_settings = settings.duplicate(true)
 	_archive_menu.call("set_confirmed_session_settings", _session_settings)
+	if _active_scene != null and _active_scene.has_method("apply_runtime_settings"):
+		_active_scene.call("apply_runtime_settings", _session_settings)
 
 
 func _exit_tree() -> void:

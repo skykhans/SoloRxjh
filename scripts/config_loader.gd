@@ -65,7 +65,7 @@ static func validate_manifest(value: Variant) -> String:
 		seen_ids[resource_id] = true
 		seen_paths[resource_path] = true
 
-		if not FileAccess.file_exists(resource_path):
+		if not FileAccess.file_exists(resource_path) and not ResourceLoader.exists(resource_path):
 			return "正式资源文件不存在：%s" % resource_path
 		var resource: Resource = ResourceLoader.load(resource_path, entry["type"])
 		if resource == null:

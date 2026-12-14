@@ -514,16 +514,26 @@ func _build_create_character_dialog() -> void:
 	class_row.add_child(class_label)
 	_create_char_class = OptionButton.new()
 	_create_char_class.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_create_char_class.add_item("剑客（推荐）")
-	_create_char_class.set_item_metadata(0, "sword")
-	_create_char_class.add_item("刀客")
-	_create_char_class.set_item_metadata(1, "blade")
-	_create_char_class.add_item("枪客")
-	_create_char_class.set_item_metadata(2, "spear")
-	_create_char_class.add_item("医师")
-	_create_char_class.set_item_metadata(3, "physician")
-	_create_char_class.add_item("弓手")
-	_create_char_class.set_item_metadata(4, "archer")
+	var class_options := [
+		["sword", "剑客（推荐）"],
+		["blade", "刀客"],
+		["spear", "枪客"],
+		["physician", "医师"],
+		["archer", "弓手"],
+		["assassin", "刺客"],
+		["musician", "乐师"],
+		["fighter", "格斗家"],
+		["han_feiguan", "韩飞官"],
+		["tan_hualing", "谭花灵"],
+		["mei_liuzhen", "梅柳真"],
+		["lu_fenglang", "卢风郎（限男侠）"],
+		["dongling_shennv", "东陵神女（限女侠）"],
+		["zhen_fengbai", "甄凤柏（限男侠）"],
+	]
+	for idx: int in range(class_options.size()):
+		_create_char_class.add_item(class_options[idx][1])
+		_create_char_class.set_item_metadata(idx, class_options[idx][0])
+	_create_char_class.item_selected.connect(_on_create_char_class_selected)
 	class_row.add_child(_create_char_class)
 
 	var body_row := HBoxContainer.new()
@@ -1029,12 +1039,24 @@ func _on_create_character_pressed(profile_id: String, revision: int) -> void:
 	_create_char_profile_revision = revision
 	_create_char_name.clear()
 	_create_char_class.select(0)
-	_create_char_body.select(0)
-	_set_creation_portrait(0)
+	_on_create_char_class_selected(0)
 	_create_char_error.text = ""
 	_refresh_existing_characters_box()
 	_create_char_dialog.popup_centered(Vector2i(760, 344))
 	_create_char_name.grab_focus()
+
+
+func _on_create_char_class_selected(index: int) -> void:
+	var class_id: String = str(_create_char_class.get_item_metadata(index))
+	if class_id in ["lu_fenglang", "zhen_fengbai"]:
+		_create_char_body.select(0)
+		_create_char_body.disabled = true
+	elif class_id == "dongling_shennv":
+		_create_char_body.select(1)
+		_create_char_body.disabled = true
+	else:
+		_create_char_body.disabled = false
+	_set_creation_portrait(_create_char_body.selected)
 
 
 func _refresh_existing_characters_box() -> void:

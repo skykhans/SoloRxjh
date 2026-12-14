@@ -34,7 +34,9 @@ $scriptTests = @(
 	"recommendation_material_aggregation.gd",
 	"settings_runtime_smoke.gd",
 	"strict_json.gd",
-	"xuanbo_city_smoke.gd"
+	"xuanbo_city_smoke.gd",
+	"multiclass_skills_smoke.gd",
+	"map_and_blacksmith_smoke.gd"
 )
 
 New-Item -ItemType Directory -Path $testRoot | Out-Null
