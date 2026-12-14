@@ -3,7 +3,7 @@ extends Node3D
 signal exit_requested
 signal settings_requested
 
-const PLAYER_MODEL_PATH := "res://assets/models/characters/fang_chen.glb"
+const PORTRAIT := preload("res://scripts/character_portrait.gd")
 const CAO_BIN_MODEL_PATH := "res://assets/models/characters/cao_bin.glb"
 const BOAR_MODEL_PATH := "res://assets/models/characters/boar.glb"
 const BAMBOO_BEAST_MODEL_PATH := "res://assets/models/characters/bamboo_beast.glb"
@@ -33,7 +33,9 @@ var _player_visual: Node3D
 var _player_animation: AnimationPlayer
 var _player_anim_name: StringName = &""
 var _weapon_edge_material: StandardMaterial3D
+var _weapon_blade_material: StandardMaterial3D
 var _weapon_glow_tween: Tween
+var _target_ring: MeshInstance3D
 var _camera: Camera3D
 var _camera_yaw: float = 0.0
 var _camera_pitch: float = 0.18
@@ -55,6 +57,9 @@ var _safe_regen_timer: float = 0.0
 var _npcs: Array[Dictionary] = []
 var _monsters: Array[Dictionary] = []
 var _loot_drops: Array[Dictionary] = []
+var _portals: Array[Dictionary] = []
+var _map_content_root: Node3D
+var _current_map_id: String = "xuanbo_world"
 var _selected_monster_index: int = -1
 var _audio_players: Dictionary = {}
 var _bgm_player: AudioStreamPlayer
@@ -98,17 +103,23 @@ func _ready() -> void:
 		})
 		_pc = fallback["character"]
 
+	var saved_map: String = str(_pc.location.get("map_id", "xuanbo_world"))
+	_current_map_id = saved_map if saved_map in ["xuanbo_world", "qianzhu_ridge"] else "xuanbo_world"
 	_build_environment()
 	_build_player()
-	_build_npcs()
-	_build_monsters()
+	_build_target_ring()
+	_map_content_root = Node3D.new()
+	_map_content_root.name = "MapContent"
+	add_child(_map_content_root)
+	_load_map_contents(_current_map_id)
 	_build_audio()
 	_build_ui()
 	_restore_player_location()
+	_sync_weapon_visual()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_update_camera()
 	_refresh_hud()
-	_ui.add_log("欢迎来到泫勃派，%s！" % _pc.identity.get("name", "少侠"))
+	_ui.add_log("欢迎来到%s，%s！" % ["千竹岭" if _current_map_id == "qianzhu_ridge" else "泫勃派", _pc.identity.get("name", "少侠")])
 
 
 func _physics_process(delta: float) -> void:
@@ -149,6 +160,7 @@ func _physics_process(delta: float) -> void:
 func _process(_delta: float) -> void:
 	_update_camera()
 	_refresh_hud()
+	_update_target_ring()
 
 
 func _notification(what: int) -> void:
@@ -254,7 +266,7 @@ func _sync_pc_location() -> void:
 	if _pc == null or _player == null:
 		return
 	_pc.location = {
-		"map_id": "xuanbo_world",
+		"map_id": _current_map_id,
 		"position": [
 			snappedf(_player.global_position.x, 0.01),
 			snappedf(_player.global_position.y, 0.01),
@@ -454,6 +466,7 @@ func _apply_damage_to_monster(
 	var m_body: CharacterBody3D = m["body"]
 	_face_direction((m_body.global_position - _player.global_position).normalized())
 	_flash_weapon_edge()
+	_animate_monster_hit(m)
 	_play_sfx("hit")
 	m["hp"] = maxi(0, int(m["hp"]) - damage)
 	m["aggro"] = true
@@ -485,6 +498,8 @@ func _on_monster_killed(m: Dictionary) -> void:
 		_ui.show_toast("任务 [泫勃除妖] 已达成，请回城找曹彬交付！", 3.2)
 	elif q_res.get("bounty_completed", false):
 		_ui.show_toast("悬赏 [山狼悬赏] 已达成，请回城找曹彬领奖！", 3.2)
+	elif q_res.get("qianzhu_completed", false):
+		_ui.show_toast("任务 [千竹清剿] 已达成，请回报千竹守卫！", 3.2)
 
 
 func _perform_interact() -> void:
@@ -500,7 +515,12 @@ func _perform_interact() -> void:
 			_play_sfx("ui_confirm")
 			_ui.open_panel(npc["panel_id"], _pc)
 			return
-	_ui.show_toast("附近没有可拾取的战利品或可对话的 NPC。")
+	# 3. Nearby Portal
+	for portal: Dictionary in _portals:
+		if _player.global_position.distance_to(portal["node"].global_position) <= 3.5:
+			_travel_to_map(str(portal["target_map_id"]))
+			return
+	_ui.show_toast("附近没有可拾取的战利品、NPC 或传送阵。")
 
 
 func _collect_loot_drop(idx: int) -> void:
@@ -560,11 +580,15 @@ func _update_monsters(delta: float) -> void:
 				_monster_attack_player(m)
 		else:
 			var home: Vector3 = m["home"]
-			var to_home := home - m_body.global_position
-			to_home.y = 0.0
-			if to_home.length() > 0.4:
-				var dir := to_home.normalized()
-				m_body.velocity = dir * 2.2
+			m["patrol_timer"] = float(m.get("patrol_timer", 0.0)) + delta
+			var phase: float = float(m.get("patrol_phase", 0.0))
+			var patrol_target := home + Vector3(cos(phase + float(m["patrol_timer"]) * 0.45) * 2.2, 0.0, sin(phase + float(m["patrol_timer"]) * 0.35) * 1.8)
+			patrol_target.z = minf(patrol_target.z, SAFE_ZONE_Z - 1.2)
+			var to_patrol := patrol_target - m_body.global_position
+			to_patrol.y = 0.0
+			if to_patrol.length() > 0.35:
+				var dir := to_patrol.normalized()
+				m_body.velocity = dir * 1.4
 				m_body.move_and_slide()
 				m["visual"].rotation.y = atan2(dir.x, dir.z)
 
@@ -619,10 +643,21 @@ func _on_equip_item(idx: int) -> void:
 	var res := _pc.equip_from_inventory(idx)
 	if res.get("ok", false):
 		_play_sfx("ui_confirm")
+		_sync_weapon_visual()
 		_ui.show_toast("已装备 %s" % res["equipped"])
 		_ui.refresh_open_panel(_pc)
 	else:
 		_ui.show_toast(res.get("error", "无法装备"))
+
+
+func _on_discard_item(idx: int) -> void:
+	var res := _pc.discard_item(idx)
+	if res.get("ok", false):
+		_play_sfx("ui_confirm")
+		_ui.show_toast("已丢弃 %s" % res["item_name"])
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "无法丢弃"))
 
 
 func _on_quest_accept() -> void:
@@ -671,6 +706,7 @@ func _on_enhance_requested(slot: String) -> void:
 	var res := _pc.enhance_equipped(slot)
 	if res.get("ok", false):
 		_play_sfx("level_up")
+		_sync_weapon_visual()
 		_ui.show_toast("强化成功！%s 升至 +%d（花费 %d 两）" % [
 			res["item_name"], int(res["new_level"]), int(res["cost"])
 		])
@@ -678,6 +714,19 @@ func _on_enhance_requested(slot: String) -> void:
 		_ui.refresh_open_panel(_pc)
 	else:
 		_ui.show_toast(res.get("error", "强化失败"))
+
+
+func _on_socket_gem(slot: String, stone_id: String) -> void:
+	var res := _pc.socket_gem(slot, stone_id)
+	if res.get("ok", false):
+		_play_sfx("level_up")
+		_ui.show_toast("宝石合成成功！%s 镶嵌 %s（%d/2）" % [
+			res["item_name"], res["stone_name"], int(res["count"])
+		])
+		_ui.add_log("刀剑笑合成：%s 镶嵌 %s。" % [res["item_name"], res["stone_name"]])
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", "合成失败"))
 
 
 func _update_safe_zone_regen(delta: float) -> void:
@@ -790,6 +839,97 @@ func _on_bounty_turn_in() -> void:
 		_ui.show_toast(res.get("error", ""))
 
 
+func _on_qianzhu_accept() -> void:
+	var res := _pc.accept_qianzhu_quest()
+	if res.get("ok", false):
+		_play_sfx("ui_confirm")
+		_ui.show_toast("已接取任务：千竹清剿")
+		_ui.add_log("接取任务 [千竹清剿]：击败 2 只高阶妖兽。")
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", ""))
+
+
+func _on_qianzhu_turn_in() -> void:
+	var res := _pc.turn_in_qianzhu_quest()
+	if res.get("ok", false):
+		_play_sfx("level_up" if res.get("leveled_up", false) else "pickup")
+		_ui.show_toast("千竹清剿完成！获得 %d 经验、%d 两与强化石 ×2！" % [int(res["xp"]), int(res["silver"])], 3.4)
+		_ui.add_log("交付千竹清剿，获得强化石 ×2。")
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(res.get("error", ""))
+
+
+func _travel_to_map(target_map_id: String) -> void:
+	if not target_map_id in ["xuanbo_world", "qianzhu_ridge"] or target_map_id == _current_map_id:
+		return
+	_current_map_id = target_map_id
+	_load_map_contents(_current_map_id)
+	_player.global_position = Vector3(0.0, 0.0, 12.0)
+	_has_move_destination = false
+	_selected_monster_index = -1
+	_sync_pc_location()
+	_play_sfx("ui_confirm")
+	if _ui != null:
+		_ui.close_panel()
+		var map_cn := "千竹岭" if _current_map_id == "qianzhu_ridge" else "泫勃派"
+		_ui.show_toast("已进入 %s" % map_cn, 2.8)
+		_ui.add_log("传送至 %s。" % map_cn)
+
+
+func _load_map_contents(map_id: String) -> void:
+	_npcs.clear()
+	_monsters.clear()
+	_portals.clear()
+	for drop: Dictionary in _loot_drops:
+		if drop.get("node") != null:
+			drop["node"].queue_free()
+	_loot_drops.clear()
+	for child: Node in _map_content_root.get_children():
+		child.queue_free()
+	if map_id == "qianzhu_ridge":
+		_spawn_npc("凌云（千竹守卫）", "npc_qianzhu", Vector3(-4.0, 0.0, 10.0), CAO_BIN_MODEL_PATH, Color("#77d3b1"))
+		_spawn_monster("竹林巨兽", BAMBOO_BEAST_MODEL_PATH, Vector3(-6.5, 0.0, -12.0), 150, 18, 110, 80, "material_enhance_stone")
+		_spawn_monster("竹林巨兽", BAMBOO_BEAST_MODEL_PATH, Vector3(6.5, 0.0, -15.0), 150, 18, 110, 85, "loot_bamboo_core")
+		_spawn_monster("苍狼王", WOLF_MODEL_PATH, Vector3(-4.5, 0.0, -24.0), 190, 22, 150, 110, "material_enhance_stone")
+		_spawn_monster("苍狼王", WOLF_MODEL_PATH, Vector3(5.5, 0.0, -26.0), 190, 22, 150, 120, "material_enhance_stone")
+		_spawn_portal("返回泫勃派", "xuanbo_world", Vector3(0.0, 0.0, 16.0))
+	else:
+		_build_npcs()
+		_build_monsters()
+		_spawn_portal("前往千竹岭", "qianzhu_ridge", Vector3(0.0, 0.0, -32.0))
+
+
+func _spawn_portal(title: String, target_map_id: String, pos: Vector3) -> void:
+	var portal := Node3D.new()
+	portal.position = pos
+	if DisplayServer.get_name() != "headless":
+		var ring := MeshInstance3D.new()
+		var torus := TorusMesh.new()
+		torus.inner_radius = 1.2
+		torus.outer_radius = 1.5
+		ring.mesh = torus
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color("#77d3b1")
+		mat.emission_enabled = true
+		mat.emission = Color("#48e5b5")
+		mat.emission_energy_multiplier = 2.0
+		ring.material_override = mat
+		ring.position.y = 0.1
+		portal.add_child(ring)
+	var lbl := Label3D.new()
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.text = "%s\n[F 传送]" % title
+	lbl.font = load(FONT_PATH) as Font
+	lbl.font_size = 38
+	lbl.modulate = Color("#8ef0d0")
+	lbl.position = Vector3(0.0, 2.2, 0.0)
+	portal.add_child(lbl)
+	_map_content_root.add_child(portal)
+	_portals.append({"title": title, "target_map_id": target_map_id, "node": portal, "label": lbl})
+
+
 func _spawn_damage_number(world_pos: Vector3, damage: int, is_crit: bool) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
@@ -812,7 +952,11 @@ func _refresh_hud() -> void:
 		return
 	var in_safe := _player.global_position.z >= SAFE_ZONE_Z
 	_update_bgm(in_safe)
-	var zone_text := "泫勃派 · 城区安全区" if in_safe else "泫勃派 · 郊外演武林"
+	var zone_text := ""
+	if _current_map_id == "qianzhu_ridge":
+		zone_text = "千竹岭 · 营地安全区" if in_safe else "千竹岭 · 深林险地"
+	else:
+		zone_text = "泫勃派 · 城区安全区" if in_safe else "泫勃派 · 郊外演武林"
 	var target_info := {}
 	if _selected_monster_index >= 0 and _selected_monster_index < _monsters.size():
 		var m := _monsters[_selected_monster_index]
@@ -866,9 +1010,67 @@ func _flash_weapon_edge() -> void:
 		return
 	if _weapon_glow_tween != null:
 		_weapon_glow_tween.kill()
-	_weapon_edge_material.emission_energy_multiplier = 2.8
+	var base_energy := 0.65 + float(_pc.equipment_enhance.get("weapon", 0)) * 0.45
+	_weapon_edge_material.emission_energy_multiplier = base_energy + 2.2
 	_weapon_glow_tween = create_tween()
-	_weapon_glow_tween.tween_property(_weapon_edge_material, "emission_energy_multiplier", 0.55, 0.35)
+	_weapon_glow_tween.tween_property(_weapon_edge_material, "emission_energy_multiplier", base_energy, 0.35)
+
+
+func _sync_weapon_visual() -> void:
+	if _pc == null or _weapon_edge_material == null:
+		return
+	var weapon_id: String = str(_pc.equipment.get("weapon", "weapon_sword_wood"))
+	var enhance_lv := int(_pc.equipment_enhance.get("weapon", 0))
+	if _weapon_blade_material != null:
+		_weapon_blade_material.albedo_color = (
+			Color("#8ab4b0") if weapon_id == "weapon_sword_iron" else Color("#4a3d2f")
+		)
+		_weapon_blade_material.emission_energy_multiplier = 0.25 + float(enhance_lv) * 0.18
+	_weapon_edge_material.emission = (
+		Color("#ffd97d") if enhance_lv >= 4 else (Color("#66ffd6") if weapon_id == "weapon_sword_iron" else Color("#36efc0"))
+	)
+	_weapon_edge_material.emission_energy_multiplier = 0.65 + float(enhance_lv) * 0.45
+
+
+func _animate_monster_hit(m: Dictionary) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var visual: Node3D = m.get("visual")
+	if visual == null:
+		return
+	var tween := create_tween()
+	tween.tween_property(visual, "scale", Vector3(1.12, 0.88, 1.12), 0.08)
+	tween.tween_property(visual, "scale", Vector3.ONE, 0.12)
+
+
+func _build_target_ring() -> void:
+	_target_ring = MeshInstance3D.new()
+	_target_ring.name = "TargetRing"
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.85
+	torus.outer_radius = 1.02
+	_target_ring.mesh = torus
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("#ff7f6e")
+	mat.emission_enabled = true
+	mat.emission = Color("#ff5c47")
+	mat.emission_energy_multiplier = 1.6
+	_target_ring.material_override = mat
+	_target_ring.visible = false
+	add_child(_target_ring)
+
+
+func _update_target_ring() -> void:
+	if _target_ring == null:
+		return
+	if _selected_monster_index >= 0 and _selected_monster_index < _monsters.size():
+		var m := _monsters[_selected_monster_index]
+		if m["hp"] > 0:
+			var pos: Vector3 = m["body"].global_position
+			_target_ring.global_position = Vector3(pos.x, 0.06, pos.z)
+			_target_ring.visible = true
+			return
+	_target_ring.visible = false
 
 
 func _spawn_sword_aura(target_pos: Vector3) -> void:
@@ -930,11 +1132,13 @@ func _build_ui() -> void:
 	_ui.qigong_allocate_requested.connect(_on_qigong_allocate)
 	_ui.item_use_requested.connect(_on_use_item)
 	_ui.item_equip_requested.connect(_on_equip_item)
+	_ui.item_discard_requested.connect(_on_discard_item)
 	_ui.quest_accept_requested.connect(_on_quest_accept)
 	_ui.quest_turn_in_requested.connect(_on_quest_turn_in)
 	_ui.shop_buy_requested.connect(_on_shop_buy)
 	_ui.shop_sell_requested.connect(_on_shop_sell)
 	_ui.enhance_requested.connect(_on_enhance_requested)
+	_ui.socket_gem_requested.connect(_on_socket_gem)
 	_ui.return_to_town_requested.connect(_return_to_town)
 	_ui.advance_rank_requested.connect(_on_advance_rank)
 	_ui.warehouse_deposit_silver_requested.connect(_on_warehouse_deposit_silver)
@@ -944,6 +1148,9 @@ func _build_ui() -> void:
 	_ui.hotbar_action_requested.connect(_on_hotbar_action)
 	_ui.bounty_accept_requested.connect(_on_bounty_accept)
 	_ui.bounty_turn_in_requested.connect(_on_bounty_turn_in)
+	_ui.qianzhu_accept_requested.connect(_on_qianzhu_accept)
+	_ui.qianzhu_turn_in_requested.connect(_on_qianzhu_turn_in)
+	_ui.map_travel_requested.connect(_travel_to_map)
 	add_child(_ui)
 
 
@@ -1050,13 +1257,16 @@ func _build_player() -> void:
 	col.position.y = 0.9
 	_player.add_child(col)
 
-	var model_scene := load(PLAYER_MODEL_PATH) as PackedScene
+	var model_scene := load(PORTRAIT.MODELS[_pc.identity.appearance.body_type]) as PackedScene
 	if model_scene != null:
 		_player_visual = model_scene.instantiate() as Node3D
 		if _player_visual != null:
 			var style := FANG_CHEN_VISUAL_STYLE.apply_to_model(_player_visual)
 			if style.get("ok", false):
 				_weapon_edge_material = style["edge_material"]
+				var sword := _player_visual.find_child("Sword", true, false) as MeshInstance3D
+				if sword != null:
+					_weapon_blade_material = sword.get_surface_override_material(2) as StandardMaterial3D
 			_player.add_child(_player_visual)
 			_player_animation = _player_visual.find_child("AnimationPlayer", true, false) as AnimationPlayer
 			if _player_animation != null and _player_animation.has_animation(&"Idle"):
@@ -1109,7 +1319,7 @@ func _spawn_npc(title: String, panel_id: String, pos: Vector3, model_path: Strin
 	lbl.modulate = label_color
 	lbl.position = Vector3(0.0, 2.35, 0.0)
 	body.add_child(lbl)
-	add_child(body)
+	_map_content_root.add_child(body)
 	_npcs.append({"name": title, "panel_id": panel_id, "body": body, "label": lbl})
 
 
@@ -1156,7 +1366,7 @@ func _spawn_monster(
 	lbl.modulate = Color("#f0a28d")
 	lbl.position = Vector3(0.0, 2.2, 0.0)
 	body.add_child(lbl)
-	add_child(body)
+	_map_content_root.add_child(body)
 
 	var monster := {
 		"name": m_name,
@@ -1174,6 +1384,8 @@ func _spawn_monster(
 		"aggro": false,
 		"attack_cd": 0.6,
 		"respawn_timer": 0.0,
+		"patrol_timer": 0.0,
+		"patrol_phase": float(_monsters.size()) * 1.3,
 	}
 	_update_monster_label(monster)
 	_monsters.append(monster)

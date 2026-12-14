@@ -151,9 +151,16 @@ func _initialize() -> void:
 	):
 		return
 	var resource_manifest: Dictionary = resource_json.data
+	var resource_paths := {}
+	for entry: Dictionary in resource_manifest["resources"]:
+		resource_paths[entry.id] = entry.path
 	if not _require(
-		resource_manifest["resources"].size() == 25,
-		"Formal resource manifest does not enumerate all 25 runtime assets."
+		resource_manifest["resources"].size() == 26
+			and resource_paths.get("model_blossom") == "res://assets/models/characters/blossom.glb"
+			and resource_paths.get("image_cloud_sea") == "res://assets/images/cloud_sea.png"
+			and resource_paths.get("image_xuanbo_dusk") == "res://assets/images/xuanbo_dusk.png"
+			and resource_paths.get("image_dusk_panorama") == "res://assets/images/dusk_panorama.png",
+		"Formal resource manifest does not enumerate all 26 runtime assets."
 	):
 		return
 	var malformed_manifest: Dictionary = resource_manifest.duplicate(true)
@@ -246,9 +253,6 @@ func _check_rules() -> bool:
 		and paths.has("res://assets/config/settings.json")
 		and paths.has("res://assets/shaders/training_yard_ground.gdshader")
 		and paths.has("res://assets/shaders/dusk_sky.gdshader")
-		and paths.has("res://assets/images/cloud_sea.png")
-		and paths.has("res://assets/images/xuanbo_dusk.png")
-		and paths.has("res://assets/images/dusk_panorama.png")
 		and paths.has("res://scripts/character_creation_grants.gd")
 		and paths.has("res://scripts/gameplay/xuanbo_city.gd") and paths.has("res://scenes/main.tscn")
 		and RULES.decode(JSON.stringify(payload))["ok"] and RULES.check_editor_files(payload).is_empty(),

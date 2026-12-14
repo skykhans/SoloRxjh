@@ -9,6 +9,7 @@ const CHARACTER_CATALOG := preload("res://scripts/character_template_catalog.gd"
 const SETTINGS_CONFIG := preload("res://scripts/settings_config.gd")
 const ARCHIVE_REPOSITORY := preload("res://scripts/archive_repository.gd")
 const ARCHIVE_MENU: Script = preload("res://scripts/archive_menu.gd")
+const UI := preload("res://scripts/dusk_theme.gd")
 const SETTINGS_RUNTIME: Script = preload("res://scripts/settings_runtime.gd")
 const XUANBO_CITY: PackedScene = preload("res://scenes/xuanbo_city.tscn")
 const XUANBO_WORLD: PackedScene = preload("res://scenes/xuanbo_world.tscn")
@@ -225,7 +226,7 @@ func _fail(message: String) -> void:
 	var layer: CanvasLayer = CanvasLayer.new()
 	add_child(layer)
 	var background: ColorRect = ColorRect.new()
-	background.color = Color("#101718")
+	background.color = UI.DARK
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	layer.add_child(background)
 
@@ -234,6 +235,7 @@ func _fail(message: String) -> void:
 	layer.add_child(center)
 
 	var panel: PanelContainer = PanelContainer.new()
+	panel.theme = UI.make(18)
 	panel.custom_minimum_size = Vector2(720.0, 220.0)
 	center.add_child(panel)
 
@@ -243,7 +245,7 @@ func _fail(message: String) -> void:
 
 	var title: Label = Label.new()
 	title.text = "启动失败"
-	title.add_theme_color_override("font_color", Color("#f07862"))
+	title.add_theme_color_override("font_color", UI.ROSE)
 	title.add_theme_font_size_override("font_size", 28)
 	content.add_child(title)
 

@@ -66,7 +66,7 @@ func _build_scene() -> void:
 func _build_character() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
-	var portrait := PORTRAIT.new()
+	var portrait := PORTRAIT.new("male")
 	portrait.name = "CharacterPortrait"
 	portrait.hide()
 	portrait.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)

@@ -86,6 +86,64 @@ const ITEM_CATALOG := {
 		"sell_price": 50,
 		"description": "用于在铁匠铺强化已穿戴武器或防具（最高 +5）",
 	},
+	"inner_cotton": {
+		"name": "粗布内甲",
+		"category": "equipment",
+		"slot": "inner_armor",
+		"attack_bonus": 0,
+		"defense_bonus": 6,
+		"hp_bonus": 0,
+		"buy_price": 260,
+		"sell_price": 100,
+		"description": "护心内甲，防御 +6",
+	},
+	"boots_leather": {
+		"name": "轻皮快靴",
+		"category": "equipment",
+		"slot": "boots",
+		"attack_bonus": 0,
+		"defense_bonus": 4,
+		"hp_bonus": 0,
+		"buy_price": 220,
+		"sell_price": 85,
+		"description": "江湖行旅快靴，防御 +4",
+	},
+	"necklace_jade": {
+		"name": "碧玉项链",
+		"category": "equipment",
+		"slot": "necklace",
+		"attack_bonus": 0,
+		"defense_bonus": 0,
+		"hp_bonus": 50,
+		"buy_price": 320,
+		"sell_price": 120,
+		"description": "温润玉佩，生命上限 +50",
+	},
+	"ring_iron": {
+		"name": "精铁戒",
+		"category": "equipment",
+		"slot": "ring",
+		"attack_bonus": 4,
+		"defense_bonus": 0,
+		"hp_bonus": 0,
+		"buy_price": 280,
+		"sell_price": 110,
+		"description": "沉稳铁戒，攻击 +4",
+	},
+	"stone_diamond": {
+		"name": "金刚石",
+		"category": "material",
+		"buy_price": 220,
+		"sell_price": 80,
+		"description": "铁匠铺宝石合成材料，可为武器/戒指镶嵌 +5 攻击",
+	},
+	"stone_cold_jade": {
+		"name": "寒玉石",
+		"category": "material",
+		"buy_price": 200,
+		"sell_price": 75,
+		"description": "铁匠铺宝石合成材料，可为防具/项链镶嵌 +4 防御",
+	},
 }
 
 const QIGONG_DEFINITIONS := [
@@ -106,10 +164,22 @@ var base_stats: Dictionary = {"max_hp": 133, "max_mp": 118, "max_sp": 100, "atta
 var hp: int = 133
 var mp: int = 118
 var sp: int = 100
+const EQUIPMENT_SLOTS := ["weapon", "body", "inner_armor", "boots", "necklace", "ring"]
+
 var silver: int = 2000
 var warehouse_silver: int = 0
-var equipment: Dictionary = {"weapon": "weapon_sword_wood", "body": "armor_apprentice_shirt"}
+var equipment: Dictionary = {
+	"weapon": "weapon_sword_wood",
+	"body": "armor_apprentice_shirt",
+	"inner_armor": "",
+	"boots": "",
+	"necklace": "",
+	"ring": "",
+}
 var equipment_enhance: Dictionary = {"weapon": 0, "body": 0}
+var equipment_sockets: Dictionary = {
+	"weapon": [], "body": [], "inner_armor": [], "boots": [], "necklace": [], "ring": [],
+}
 var inventory: Array[Dictionary] = []
 var warehouse_items: Array[Dictionary] = []
 var skill: Dictionary = {
@@ -123,6 +193,7 @@ var skill: Dictionary = {
 var skill_2: Dictionary = {}
 var quest: Dictionary = {}
 var bounty_quest: Dictionary = {}
+var qianzhu_quest: Dictionary = {}
 var location: Dictionary = {"map_id": "xuanbo_world", "position": [0.0, 0.0, 12.0], "yaw": 0.0}
 var total_kills: int = 0
 
@@ -164,6 +235,13 @@ static func create_new(character_identity: Dictionary) -> Dictionary:
 	pc.equipment = {
 		"weapon": weapon_id,
 		"body": "armor_apprentice_shirt",
+		"inner_armor": "",
+		"boots": "",
+		"necklace": "",
+		"ring": "",
+	}
+	pc.equipment_sockets = {
+		"weapon": [], "body": [], "inner_armor": [], "boots": [], "necklace": [], "ring": [],
 	}
 	var eff := pc.effective_stats()
 	pc.hp = eff["max_hp"]
@@ -192,8 +270,24 @@ static func create_new(character_identity: Dictionary) -> Dictionary:
 	}
 	pc.quest = _default_quest()
 	pc.bounty_quest = _default_bounty_quest()
+	pc.qianzhu_quest = _default_qianzhu_quest()
 	pc.location = {"map_id": "xuanbo_world", "position": [0.0, 0.0, 12.0], "yaw": 0.0}
 	return {"ok": true, "character": pc}
+
+
+static func _default_qianzhu_quest() -> Dictionary:
+	return {
+		"id": "q003_qianzhu_clear",
+		"title": "千竹清剿",
+		"description": "在千竹岭击败 2 只高阶妖兽（竹林巨兽或苍狼王），回报千竹守卫。",
+		"status": "not_started",
+		"kills": 0,
+		"target_kills": 2,
+		"reward_xp": 300,
+		"reward_silver": 800,
+		"reward_item": "material_enhance_stone",
+		"reward_item_qty": 2,
+	}
 
 
 static func _default_bounty_quest() -> Dictionary:
@@ -259,10 +353,18 @@ static func from_profile_record(record: Variant) -> Dictionary:
 		}
 	var saved_equip: Variant = state.get("equipment", {})
 	if saved_equip is Dictionary:
-		pc.equipment = {
-			"weapon": str(saved_equip.get("weapon", "")),
-			"body": str(saved_equip.get("body", "")),
-		}
+		for slot: String in EQUIPMENT_SLOTS:
+			pc.equipment[slot] = str(saved_equip.get(slot, ""))
+	var saved_sockets: Variant = state.get("equipment_sockets", {})
+	if saved_sockets is Dictionary:
+		for slot: String in EQUIPMENT_SLOTS:
+			var arr: Variant = saved_sockets.get(slot, [])
+			var clean: Array[String] = []
+			if arr is Array:
+				for s: Variant in arr:
+					if str(s) in ["stone_diamond", "stone_cold_jade"] and clean.size() < 2:
+						clean.append(str(s))
+			pc.equipment_sockets[slot] = clean
 	var saved_enhance: Variant = state.get("equipment_enhance", {})
 	if saved_enhance is Dictionary:
 		pc.equipment_enhance = {
@@ -309,6 +411,11 @@ static func from_profile_record(record: Variant) -> Dictionary:
 		pc.bounty_quest = saved_bounty.duplicate(true)
 	else:
 		pc.bounty_quest = _default_bounty_quest()
+	var saved_qianzhu: Variant = state.get("qianzhu_quest", {})
+	if saved_qianzhu is Dictionary and not saved_qianzhu.is_empty():
+		pc.qianzhu_quest = saved_qianzhu.duplicate(true)
+	else:
+		pc.qianzhu_quest = _default_qianzhu_quest()
 	var saved_loc: Variant = state.get("location", {})
 	if saved_loc is Dictionary and saved_loc.get("position") is Array and saved_loc["position"].size() == 3:
 		pc.location = {
@@ -348,12 +455,14 @@ func to_profile_record() -> Dictionary:
 			"warehouse_silver": warehouse_silver,
 			"equipment": equipment.duplicate(true),
 			"equipment_enhance": equipment_enhance.duplicate(true),
+			"equipment_sockets": equipment_sockets.duplicate(true),
 			"inventory": inventory.duplicate(true),
 			"warehouse_items": warehouse_items.duplicate(true),
 			"skill": skill.duplicate(true),
 			"skill_2": skill_2.duplicate(true),
 			"quest": quest.duplicate(true),
 			"bounty_quest": bounty_quest.duplicate(true),
+			"qianzhu_quest": qianzhu_quest.duplicate(true),
 			"location": location.duplicate(true),
 			"total_kills": total_kills,
 		},
@@ -361,17 +470,27 @@ func to_profile_record() -> Dictionary:
 
 
 func effective_stats() -> Dictionary:
-	var weapon_id: String = str(equipment.get("weapon", ""))
-	var body_id: String = str(equipment.get("body", ""))
-	var weapon_atk := int(ITEM_CATALOG.get(weapon_id, {}).get("attack_bonus", 0))
-	var body_def := int(ITEM_CATALOG.get(body_id, {}).get("defense_bonus", 0))
+	var equip_atk := 0
+	var equip_def := 0
+	var equip_hp := 0
+	for slot: String in EQUIPMENT_SLOTS:
+		var item_id: String = str(equipment.get(slot, ""))
+		var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
+		equip_atk += int(item_def.get("attack_bonus", 0))
+		equip_def += int(item_def.get("defense_bonus", 0))
+		equip_hp += int(item_def.get("hp_bonus", 0))
+		for gem_id: Variant in equipment_sockets.get(slot, []):
+			if str(gem_id) == "stone_diamond":
+				equip_atk += 5
+			elif str(gem_id) == "stone_cold_jade":
+				equip_def += 4
 	var weapon_enhance_atk := int(equipment_enhance.get("weapon", 0)) * 3
 	var body_enhance_def := int(equipment_enhance.get("body", 0)) * 2
-	var max_hp := int(base_stats["max_hp"]) + (level - 1) * 18 + int(qigong.get("yihua", 0)) * 15
+	var max_hp := int(base_stats["max_hp"]) + (level - 1) * 18 + int(qigong.get("yihua", 0)) * 15 + equip_hp
 	var max_mp := int(base_stats["max_mp"]) + (level - 1) * 12
 	var max_sp := int(base_stats["max_sp"])
-	var attack := int(base_stats["attack"]) + (level - 1) * 3 + weapon_atk + weapon_enhance_atk + int(qigong.get("changhong", 0)) * 2
-	var defense := int(base_stats["defense"]) + (level - 1) * 2 + body_def + body_enhance_def + int(qigong.get("hushen", 0)) * 2
+	var attack := int(base_stats["attack"]) + (level - 1) * 3 + equip_atk + weapon_enhance_atk + int(qigong.get("changhong", 0)) * 2
+	var defense := int(base_stats["defense"]) + (level - 1) * 2 + equip_def + body_enhance_def + int(qigong.get("hushen", 0)) * 2
 	return {
 		"max_hp": max_hp,
 		"max_mp": max_mp,
@@ -530,6 +649,19 @@ func sell_item(inventory_index: int) -> Dictionary:
 	return {"ok": true, "item_name": item_def["name"], "earned": sell_price}
 
 
+func discard_item(inventory_index: int) -> Dictionary:
+	if inventory_index < 0 or inventory_index >= inventory.size():
+		return {"ok": false, "error": "背包索引无效。"}
+	var entry: Dictionary = inventory[inventory_index]
+	var item_id: String = entry["item_id"]
+	var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
+	if int(entry["quantity"]) > 1:
+		entry["quantity"] = int(entry["quantity"]) - 1
+	else:
+		inventory.remove_at(inventory_index)
+	return {"ok": true, "item_name": str(item_def.get("name", item_id))}
+
+
 func accept_quest() -> Dictionary:
 	if quest.get("status") != "not_started":
 		return {"ok": false, "error": "当前任务已接取或已完成。"}
@@ -542,6 +674,7 @@ func record_monster_kill(monster_name: String = "") -> Dictionary:
 	total_kills += 1
 	var main_done := false
 	var bounty_done := false
+	var qianzhu_done := false
 	if quest.get("status") == "in_progress":
 		quest["kills"] = mini(int(quest["target_kills"]), int(quest["kills"]) + 1)
 		if int(quest["kills"]) >= int(quest["target_kills"]):
@@ -552,7 +685,42 @@ func record_monster_kill(monster_name: String = "") -> Dictionary:
 		if int(bounty_quest["kills"]) >= int(bounty_quest["target_kills"]):
 			bounty_quest["status"] = "completed"
 			bounty_done = true
-	return {"quest_completed": main_done, "bounty_completed": bounty_done}
+	if qianzhu_quest.get("status") == "in_progress" and monster_name in ["竹林巨兽", "苍狼王"]:
+		qianzhu_quest["kills"] = mini(int(qianzhu_quest["target_kills"]), int(qianzhu_quest["kills"]) + 1)
+		if int(qianzhu_quest["kills"]) >= int(qianzhu_quest["target_kills"]):
+			qianzhu_quest["status"] = "completed"
+			qianzhu_done = true
+	return {"quest_completed": main_done, "bounty_completed": bounty_done, "qianzhu_completed": qianzhu_done}
+
+
+func accept_qianzhu_quest() -> Dictionary:
+	if qianzhu_quest.get("status") != "not_started":
+		return {"ok": false, "error": "千竹岭任务已接取或已完成。"}
+	qianzhu_quest["status"] = "in_progress"
+	qianzhu_quest["kills"] = 0
+	return {"ok": true}
+
+
+func turn_in_qianzhu_quest() -> Dictionary:
+	if qianzhu_quest.get("status") != "completed":
+		return {"ok": false, "error": "千竹岭任务尚未达成目标。"}
+	qianzhu_quest["status"] = "rewarded"
+	var reward_silver := int(qianzhu_quest.get("reward_silver", 800))
+	var reward_xp := int(qianzhu_quest.get("reward_xp", 300))
+	var reward_item := str(qianzhu_quest.get("reward_item", "material_enhance_stone"))
+	var reward_qty := int(qianzhu_quest.get("reward_item_qty", 2))
+	silver += reward_silver
+	var level_result := grant_xp(reward_xp)
+	if not reward_item.is_empty():
+		add_item(reward_item, reward_qty)
+	return {
+		"ok": true,
+		"silver": reward_silver,
+		"xp": reward_xp,
+		"reward_item": reward_item,
+		"reward_qty": reward_qty,
+		"leveled_up": level_result["leveled_up"],
+	}
 
 
 func accept_bounty_quest() -> Dictionary:
@@ -713,3 +881,35 @@ func advance_rank() -> Dictionary:
 	hp = eff["max_hp"]
 	mp = eff["max_mp"]
 	return {"ok": true, "skill_name": skill_2["name"]}
+
+
+func socket_gem(slot: String, stone_id: String) -> Dictionary:
+	if not slot in EQUIPMENT_SLOTS:
+		return {"ok": false, "error": "装备槽位无效。"}
+	var item_id: String = str(equipment.get(slot, ""))
+	if item_id.is_empty() or not ITEM_CATALOG.has(item_id):
+		return {"ok": false, "error": "该槽位未穿戴装备，无法合成宝石。"}
+	if not stone_id in ["stone_diamond", "stone_cold_jade"]:
+		return {"ok": false, "error": "无效的合成宝石。"}
+	if stone_id == "stone_diamond" and not slot in ["weapon", "ring"]:
+		return {"ok": false, "error": "金刚石只能镶嵌在武器或戒指上。"}
+	if stone_id == "stone_cold_jade" and slot in ["weapon", "ring"]:
+		return {"ok": false, "error": "寒玉石只能镶嵌在防具或项链上。"}
+	var sockets: Array = equipment_sockets.get(slot, [])
+	if sockets.size() >= 2:
+		return {"ok": false, "error": "该装备槽位宝石已满（2 / 2）。"}
+	if get_item_quantity(stone_id) < 1:
+		return {"ok": false, "error": "缺少 %s。" % str(ITEM_CATALOG[stone_id]["name"])}
+	if silver < 150:
+		return {"ok": false, "error": "银两不足（合成需 150 两）。"}
+	remove_item(stone_id, 1)
+	silver -= 150
+	sockets.append(stone_id)
+	equipment_sockets[slot] = sockets
+	return {
+		"ok": true,
+		"slot": slot,
+		"item_name": str(ITEM_CATALOG[item_id]["name"]),
+		"stone_name": str(ITEM_CATALOG[stone_id]["name"]),
+		"count": sockets.size(),
+	}

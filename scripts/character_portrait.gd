@@ -1,9 +1,28 @@
 extends SubViewportContainer
 
-const MODEL_PATH := "res://assets/models/characters/fang_chen.glb"
+const MODELS := {
+	"male": "res://assets/models/characters/fang_chen.glb",
+	"female": "res://assets/models/characters/blossom.glb",
+}
 const STYLE := preload("res://scripts/fang_chen_visual_style.gd")
 
 var pivot := Node3D.new()
+var _body_type: String
+
+
+func _init(body_type: String) -> void:
+	_body_type = body_type
+
+
+static func face(body_type: String) -> AtlasTexture:
+	var portrait := AtlasTexture.new()
+	if body_type == "female":
+		portrait.atlas = load("res://assets/images/cloud_sea.png")
+		portrait.region = Rect2(1016, 0, 592, 740)
+	else:
+		portrait.atlas = load("res://assets/images/xuanbo_dusk.png")
+		portrait.region = Rect2(536, 0, 592, 740)
+	return portrait
 
 
 func _ready() -> void:
@@ -32,7 +51,7 @@ func _ready() -> void:
 	pivot.name = "Character"
 	pivot.rotation_degrees.y = 173
 	viewport.add_child(pivot)
-	var model := (load(MODEL_PATH) as PackedScene).instantiate() as Node3D
+	var model := (load(MODELS[_body_type]) as PackedScene).instantiate() as Node3D
 	pivot.add_child(model)
 	var style := STYLE.apply_to_model(model)
 	if not style["ok"]:

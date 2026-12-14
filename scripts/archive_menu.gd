@@ -56,6 +56,7 @@ var _create_char_dialog: ConfirmationDialog
 var _create_char_name: LineEdit
 var _create_char_class: OptionButton
 var _create_char_body: OptionButton
+var _create_char_portrait: TextureRect
 var _create_char_error: Label
 var _create_char_existing_box: VBoxContainer
 var _create_char_profile_id: String = ""
@@ -322,6 +323,7 @@ func _draw_region_map(map: Control) -> void:
 
 func _dialog_note(content: VBoxContainer, text: String) -> Label:
 	var note := Label.new()
+	note.custom_minimum_size.x = 480
 	note.text = text
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.add_theme_color_override("font_color", COLOR_MUTED)
@@ -364,6 +366,7 @@ func _build_delete_dialog() -> void:
 	_dialog_note(content, "此操作不可撤销。请输入完整档案名称确认。")
 
 	_delete_summary = Label.new()
+	_delete_summary.custom_minimum_size.x = 520
 	_delete_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	content.add_child(_delete_summary)
 
@@ -471,9 +474,19 @@ func _build_create_character_dialog() -> void:
 	_create_char_dialog.get_ok_button().text = "创建并进入江湖"
 	_create_char_dialog.get_cancel_button().text = "取消"
 	_create_char_dialog.confirmed.connect(_on_create_character_confirmed)
+	var layout := HBoxContainer.new()
+	layout.add_theme_constant_override("separation", 20)
+	_create_char_dialog.add_child(layout)
+	_create_char_portrait = TextureRect.new()
+	_create_char_portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_create_char_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_create_char_portrait.custom_minimum_size = Vector2(208, 260)
+	_create_char_portrait.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	layout.add_child(_create_char_portrait)
 	var content := VBoxContainer.new()
 	content.add_theme_constant_override("separation", 10)
-	_create_char_dialog.add_child(content)
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	layout.add_child(content)
 
 	var name_row := HBoxContainer.new()
 	content.add_child(name_row)
@@ -519,6 +532,7 @@ func _build_create_character_dialog() -> void:
 	_create_char_body.set_item_metadata(0, "male")
 	_create_char_body.add_item("女侠")
 	_create_char_body.set_item_metadata(1, "female")
+	_create_char_body.item_selected.connect(_set_creation_portrait)
 	body_row.add_child(_create_char_body)
 
 	_create_char_error = Label.new()
@@ -531,6 +545,10 @@ func _build_create_character_dialog() -> void:
 	_create_char_existing_box.add_theme_constant_override("separation", 6)
 	content.add_child(_create_char_existing_box)
 	add_child(_create_char_dialog)
+
+
+func _set_creation_portrait(index: int) -> void:
+	_create_char_portrait.texture = PORTRAIT.face(_create_char_body.get_item_metadata(index))
 
 
 func _on_quit_pressed() -> void:
@@ -710,7 +728,7 @@ func show_settings_error(message: String) -> void:
 
 
 func _build_character_view(parent: Control) -> void:
-	var portrait := PORTRAIT.new()
+	var portrait := PORTRAIT.new("female")
 	portrait.name = "CharacterPreviewContainer"
 	portrait.hide()
 	portrait.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -973,9 +991,10 @@ func _on_create_character_pressed(profile_id: String, revision: int) -> void:
 	_create_char_name.clear()
 	_create_char_class.select(0)
 	_create_char_body.select(0)
+	_set_creation_portrait(0)
 	_create_char_error.text = ""
 	_refresh_existing_characters_box()
-	_create_char_dialog.popup_centered(Vector2i(540, 260))
+	_create_char_dialog.popup_centered(Vector2i(760, 344))
 	_create_char_name.grab_focus()
 
 
@@ -1014,6 +1033,9 @@ func _refresh_existing_characters_box() -> void:
 		var lbl := Label.new()
 		var mark := "（当前）" if cid == selected_id else ""
 		lbl.text = "%s · %s Lv.%d %s" % [cname, ps.get("class_name_cn", "剑客"), int(ps.get("level", 1)), mark]
+		lbl.tooltip_text = lbl.text
+		lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		lbl.mouse_filter = Control.MOUSE_FILTER_PASS
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(lbl)
 		var select_btn := _make_button("设为当前", false)
@@ -1136,7 +1158,7 @@ func _on_delete_pressed(
 	]
 	_delete_input.clear()
 	_delete_dialog.get_ok_button().disabled = true
-	_delete_dialog.popup_centered(Vector2i(620, 230))
+	_delete_dialog.popup_centered(Vector2i(620, 285))
 	_delete_input.grab_focus()
 
 

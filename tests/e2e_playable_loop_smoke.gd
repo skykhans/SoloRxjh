@@ -42,6 +42,16 @@ func _run() -> void:
 	await process_frame
 
 	menu.get("_create_char_name").text = "清风剑客"
+	var body_type: OptionButton = menu.get("_create_char_body")
+	var portrait: TextureRect = menu.get("_create_char_portrait")
+	if not _require(portrait.texture.atlas.resource_path == "res://assets/images/xuanbo_dusk.png",
+		"New character did not start with the male portrait."):
+		return
+	body_type.select(1)
+	body_type.item_selected.emit(1)
+	if not _require(portrait.texture.atlas.resource_path == "res://assets/images/cloud_sea.png",
+		"Switching body type did not change the creation portrait."):
+		return
 	menu.call("_on_create_character_confirmed")
 	await process_frame
 
@@ -54,6 +64,8 @@ func _run() -> void:
 		pc != null
 			and pc.identity["name"] == "清风剑客"
 			and pc.identity["class_id"] == "sword"
+			and pc.identity.appearance.body_type == "female"
+			and world.get("_player_visual").scene_file_path == "res://assets/models/characters/blossom.glb"
 			and pc.silver == 2000
 			and pc.equipment["weapon"] == "weapon_sword_wood",
 		"Initial playable character state mismatch."
@@ -149,12 +161,45 @@ func _run() -> void:
 	world.call("_on_shop_buy", "consumable_hp_small")
 	if not _require(pc.silver == silver_before_buy - 40, "Shop purchase did not deduct silver."):
 		return
+	var hp_qty_before_discard := pc.get_item_quantity("consumable_hp_small")
+	world.call("_on_discard_item", 0)
+	if not _require(pc.inventory.size() >= 0 and pc.get_item_quantity("consumable_hp_small") <= hp_qty_before_discard, "Discard item failed."):
+		return
 	world.call("_on_shop_buy", "material_enhance_stone")
 	var atk_before_enhance: int = pc.effective_stats()["attack"]
 	world.call("_on_enhance_requested", "weapon")
 	if not _require(
 		pc.equipment_enhance["weapon"] == 1 and pc.effective_stats()["attack"] == atk_before_enhance + 3,
 		"Blacksmith weapon enhancement did not apply +3 attack."
+	):
+		return
+	world.call("_on_shop_buy", "necklace_jade")
+	var neck_idx := -1
+	for i: int in range(pc.inventory.size()):
+		if pc.inventory[i]["item_id"] == "necklace_jade":
+			neck_idx = i
+			break
+	var max_hp_before_neck: int = pc.effective_stats()["max_hp"]
+	world.call("_on_equip_item", neck_idx)
+	if not _require(
+		pc.equipment["necklace"] == "necklace_jade" and pc.effective_stats()["max_hp"] == max_hp_before_neck + 50,
+		"Equipping necklace_jade did not grant +50 max_hp."
+	):
+		return
+	world.call("_on_shop_buy", "stone_diamond")
+	var atk_before_gem: int = pc.effective_stats()["attack"]
+	world.call("_on_socket_gem", "weapon", "stone_diamond")
+	if not _require(
+		pc.equipment_sockets["weapon"].size() == 1 and pc.effective_stats()["attack"] == atk_before_gem + 5,
+		"Socketing stone_diamond did not apply +5 attack."
+	):
+		return
+
+	var edge_mat: StandardMaterial3D = world.get("_weapon_edge_material")
+	var ring: MeshInstance3D = world.get("_target_ring")
+	if not _require(
+		edge_mat != null and edge_mat.emission_energy_multiplier > 1.0 and ring != null,
+		"Weapon edge material or target ring missing after enhance."
 	):
 		return
 
@@ -228,6 +273,28 @@ func _run() -> void:
 	):
 		return
 
+	# 6d. Travel via north portal to Qianzhu Ridge, complete Qianzhu quest, and verify map persistence
+	player.global_position = Vector3(0.0, 0.0, -32.0)
+	world.call("_perform_interact")
+	await process_frame
+	if not _require(world.get("_current_map_id") == "qianzhu_ridge", "Portal travel to Qianzhu Ridge failed."):
+		return
+	world.call("_on_qianzhu_accept")
+	if not _require(pc.qianzhu_quest["status"] == "in_progress", "Qianzhu quest did not start."):
+		return
+	var qz_monsters: Array = world.get("_monsters")
+	for q_idx: int in [0, 2]:
+		var qm_body: CharacterBody3D = qz_monsters[q_idx]["body"]
+		player.global_position = qm_body.global_position + Vector3(0.0, 0.0, 1.8)
+		while qz_monsters[q_idx]["hp"] > 0:
+			world.set("_attack_cd", 0.0)
+			world.call("_perform_normal_attack")
+	if not _require(pc.qianzhu_quest["status"] == "completed", "Qianzhu quest did not complete after 2 elite kills."):
+		return
+	world.call("_on_qianzhu_turn_in")
+	if not _require(pc.qianzhu_quest["status"] == "rewarded", "Qianzhu quest turn-in failed."):
+		return
+
 	# 7. Save, exit to archive menu, and reload from disk in a fresh repository
 	var save_res: Dictionary = world.call("_save_progress", true)
 	if not _require(save_res.get("ok", false), "Saving playable progress failed: %s" % save_res):
@@ -253,10 +320,14 @@ func _run() -> void:
 			and reloaded_ps["level"] == saved_level
 			and reloaded_ps["silver"] == saved_silver
 			and reloaded_ps["equipment"]["weapon"] == "weapon_sword_iron"
+			and reloaded_ps["equipment"]["necklace"] == "necklace_jade"
+			and reloaded_ps["equipment_sockets"]["weapon"] == ["stone_diamond"]
 			and reloaded_ps["equipment_enhance"]["weapon"] == 1
 			and reloaded_ps["rank"] == 1
 			and reloaded_ps["warehouse_silver"] == 50
 			and reloaded_ps["warehouse_items"].size() == 1
+			and reloaded_ps["location"]["map_id"] == "qianzhu_ridge"
+			and reloaded_ps["qianzhu_quest"]["status"] == "rewarded"
 			and reloaded_ps["quest"]["status"] == "rewarded"
 			and reloaded_ps["qigong"]["changhong"] == 1,
 		"Reloaded character state did not match saved state."
@@ -270,7 +341,15 @@ func _run() -> void:
 	load_btn.pressed.emit()
 	await process_frame
 	var reloaded_world := app.get("_active_scene") as Node3D
-	if not _require(reloaded_world != null and reloaded_world.name == "XuanboWorld", "Failed to re-enter XuanboWorld from saved profile."):
+	if not _require(
+		reloaded_world != null
+			and reloaded_world.name == "XuanboWorld"
+			and reloaded_world.get("_current_map_id") == "qianzhu_ridge",
+		"Failed to re-enter Qianzhu Ridge from saved profile."
+	):
+		return
+	if not _require(reloaded_world.get("_player_visual").scene_file_path == "res://assets/models/characters/blossom.glb",
+		"Reloading the saved character changed the body model."):
 		return
 
 	# 8. Test creating a second character, switching back, and deleting via ArchiveMenu UI

@@ -8,11 +8,13 @@ signal exit_requested
 signal qigong_allocate_requested(qigong_id: String)
 signal item_use_requested(item_id: String)
 signal item_equip_requested(inventory_index: int)
+signal item_discard_requested(inventory_index: int)
 signal quest_accept_requested
 signal quest_turn_in_requested
 signal shop_buy_requested(item_id: String)
 signal shop_sell_requested(inventory_index: int)
 signal enhance_requested(slot: String)
+signal socket_gem_requested(slot: String, stone_id: String)
 signal return_to_town_requested
 signal advance_rank_requested
 signal warehouse_deposit_silver_requested(amount: int)
@@ -22,8 +24,12 @@ signal warehouse_withdraw_item_requested(warehouse_index: int)
 signal hotbar_action_requested(action_id: String)
 signal bounty_accept_requested
 signal bounty_turn_in_requested
+signal qianzhu_accept_requested
+signal qianzhu_turn_in_requested
+signal map_travel_requested(target_map_id: String)
 
 const UI := preload("res://scripts/dusk_theme.gd")
+const PORTRAIT := preload("res://scripts/character_portrait.gd")
 const COLOR_TEXT := UI.TEXT
 const COLOR_MUTED := UI.MUTED
 const COLOR_ACCENT := UI.GOLD
@@ -199,6 +205,8 @@ func open_panel(panel_id: String, pc: PlayableCharacter) -> void:
 			_render_quests_panel(pc)
 		"npc_quest":
 			_render_npc_quest_panel(pc)
+		"npc_qianzhu":
+			_render_npc_qianzhu_panel(pc)
 		"shop":
 			_render_shop_panel(pc)
 		"blacksmith":
@@ -408,19 +416,33 @@ func _render_character_panel(pc: PlayableCharacter) -> void:
 	var eff := pc.effective_stats()
 	var weapon_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("weapon", ""), {}).get("name", "无"))
 	var body_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("body", ""), {}).get("name", "无"))
-	_panel_body.add_child(_make_label(
-		"%s  ·  %s  ·  Lv.%d\n生命：%d / %d    内力：%d / %d\n攻击：%d    防御：%d\n已装备武器：%s\n已装备防具：%s\n可用气功点：%d" % [
+	var inner_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("inner_armor", ""), {}).get("name", "无"))
+	var boots_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("boots", ""), {}).get("name", "无"))
+	var neck_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("necklace", ""), {}).get("name", "无"))
+	var ring_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("ring", ""), {}).get("name", "无"))
+	var summary := HBoxContainer.new()
+	summary.add_theme_constant_override("separation", 16)
+	_panel_body.add_child(summary)
+	var portrait := TextureRect.new()
+	portrait.texture = PORTRAIT.face(pc.identity.appearance.body_type)
+	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	portrait.custom_minimum_size = Vector2(144, 180)
+	summary.add_child(portrait)
+	summary.add_child(_make_label(
+		"%s  ·  %s  ·  Lv.%d\n生命：%d / %d    内力：%d / %d\n攻击：%d    防御：%d\n武器：%s  |  衣服：%s\n内甲：%s  |  靴子：%s\n项链：%s  |  戒指：%s\n可用气功点：%d" % [
 			pc.identity.get("name", ""),
 			pc.class_name_cn,
 			pc.level,
 			pc.hp, eff["max_hp"],
 			pc.mp, eff["max_mp"],
 			eff["attack"], eff["defense"],
-			weapon_name,
-			body_name,
+			weapon_name, body_name,
+			inner_name, boots_name,
+			neck_name, ring_name,
 			pc.qigong_points,
 		],
-		15,
+		14,
 		COLOR_TEXT
 	))
 	for qg: Dictionary in PlayableCharacter.QIGONG_DEFINITIONS:
@@ -438,9 +460,18 @@ func _render_character_panel(pc: PlayableCharacter) -> void:
 
 func _render_inventory_panel(pc: PlayableCharacter) -> void:
 	_panel_title.text = "背包与装备（银两：%d）" % pc.silver
-	var weapon_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("weapon", ""), {}).get("name", "无"))
-	var body_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("body", ""), {}).get("name", "无"))
-	_panel_body.add_child(_make_label("当前穿戴：武器 [%s]  |  防具 [%s]" % [weapon_name, body_name], 14, COLOR_ACCENT))
+	var slot_summary: Array[String] = []
+	for slot_pair in [
+		["weapon", "武器"], ["body", "衣服"], ["inner_armor", "内甲"],
+		["boots", "靴子"], ["necklace", "项链"], ["ring", "戒指"],
+	]:
+		var s_id: String = str(pc.equipment.get(slot_pair[0], ""))
+		var s_name: String = str(PlayableCharacter.ITEM_CATALOG.get(s_id, {}).get("name", "无"))
+		var gems: int = (pc.equipment_sockets.get(slot_pair[0], []) as Array).size()
+		slot_summary.append("%s:%s(%d/2石)" % [slot_pair[1], s_name, gems])
+	var summary_lbl := _make_label("穿戴：" + " | ".join(slot_summary), 13, COLOR_ACCENT)
+	summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_panel_body.add_child(summary_lbl)
 	if pc.inventory.is_empty():
 		_panel_body.add_child(_make_label("背包空空如也。", 14, COLOR_MUTED))
 		return
@@ -463,6 +494,8 @@ func _render_inventory_panel(pc: PlayableCharacter) -> void:
 		elif item_def.get("category") == "equipment":
 			var captured_idx := idx
 			row.add_child(_make_button("装备", func(): item_equip_requested.emit(captured_idx)))
+		var discard_idx := idx
+		row.add_child(_make_button("丢弃", func(): item_discard_requested.emit(discard_idx)))
 
 
 func _render_skills_panel(pc: PlayableCharacter) -> void:
@@ -519,6 +552,26 @@ func _render_quests_panel(pc: PlayableCharacter) -> void:
 		15,
 		COLOR_TEXT
 	))
+	if pc.qianzhu_quest.get("status") != "not_started" or pc.location.get("map_id") == "qianzhu_ridge":
+		var qz := pc.qianzhu_quest
+		var qz_status := "未接取"
+		if qz.get("status") == "in_progress":
+			qz_status = "进行中 (%d / 2)" % int(qz.get("kills", 0))
+		elif qz.get("status") == "completed":
+			qz_status = "已达成（待回报千竹守卫）"
+		elif qz.get("status") == "rewarded":
+			qz_status = "已完成并领奖"
+		_panel_body.add_child(_make_label(
+			"\n【%s】 — %s\n%s\n奖励：经验 %d + 银两 %d + 强化石 ×2" % [
+				qz.get("title", "千竹清剿"),
+				qz_status,
+				qz.get("description", ""),
+				int(qz.get("reward_xp", 300)),
+				int(qz.get("reward_silver", 800)),
+			],
+			14,
+			COLOR_TEXT
+		))
 	if pc.rank >= 1:
 		var b := pc.bounty_quest
 		var b_status_cn := "可接取"
@@ -583,7 +636,12 @@ func _render_npc_quest_panel(pc: PlayableCharacter) -> void:
 func _render_shop_panel(pc: PlayableCharacter) -> void:
 	_panel_title.text = "泫勃补给商 · 银娇龙（银两：%d）" % pc.silver
 	_panel_body.add_child(_make_label("— 购买补给与装备 —", 14, COLOR_ACCENT))
-	for item_id: String in ["consumable_hp_small", "consumable_mana_ginseng", "material_enhance_stone", "weapon_sword_iron", "armor_xuanbo_robe"]:
+	for item_id: String in [
+		"consumable_hp_small", "consumable_mana_ginseng", "material_enhance_stone",
+		"stone_diamond", "stone_cold_jade",
+		"weapon_sword_iron", "armor_xuanbo_robe",
+		"inner_cotton", "boots_leather", "necklace_jade", "ring_iron",
+	]:
 		var item_def: Dictionary = PlayableCharacter.ITEM_CATALOG[item_id]
 		var price := int(item_def["buy_price"])
 		var row := HBoxContainer.new()
@@ -645,29 +703,103 @@ func _render_blacksmith_panel(pc: PlayableCharacter) -> void:
 		btn.disabled = lv >= 5 or stone_qty < 1 or pc.silver < cost or item_id.is_empty()
 		row.add_child(btn)
 
+	var diamond_qty := pc.get_item_quantity("stone_diamond")
+	var jade_qty := pc.get_item_quantity("stone_cold_jade")
+	_panel_body.add_child(_make_label(
+		"\n— 宝石合成（每次 150 两 | 金刚石：%d | 寒玉石：%d）—" % [diamond_qty, jade_qty],
+		14,
+		COLOR_ACCENT
+	))
+	for sock_info in [
+		["weapon", "武器", "stone_diamond", "金刚石(+5攻)"],
+		["ring", "戒指", "stone_diamond", "金刚石(+5攻)"],
+		["body", "衣服", "stone_cold_jade", "寒玉石(+4防)"],
+		["inner_armor", "内甲", "stone_cold_jade", "寒玉石(+4防)"],
+		["boots", "靴子", "stone_cold_jade", "寒玉石(+4防)"],
+		["necklace", "项链", "stone_cold_jade", "寒玉石(+4防)"],
+	]:
+		var s_slot: String = sock_info[0]
+		var s_item_id: String = str(pc.equipment.get(s_slot, ""))
+		var s_item_name: String = str(PlayableCharacter.ITEM_CATALOG.get(s_item_id, {}).get("name", "未穿戴"))
+		var s_stone: String = sock_info[2]
+		var gems_count: int = (pc.equipment_sockets.get(s_slot, []) as Array).size()
+		var s_row := HBoxContainer.new()
+		_panel_body.add_child(s_row)
+		var s_lbl := _make_label("%s [%s]  宝石 %d/2  — 合成 %s" % [sock_info[1], s_item_name, gems_count, sock_info[3]], 13, COLOR_TEXT)
+		s_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		s_row.add_child(s_lbl)
+		var s_btn := _make_button("合成", func(): socket_gem_requested.emit(s_slot, s_stone))
+		var has_stone := (diamond_qty if s_stone == "stone_diamond" else jade_qty) >= 1
+		s_btn.disabled = s_item_id.is_empty() or gems_count >= 2 or not has_stone or pc.silver < 150
+		s_row.add_child(s_btn)
+
 
 func _render_map_panel(pc: PlayableCharacter) -> void:
 	_panel_title.text = "泫勃派导览图"
+	var cur_map: String = str(pc.location.get("map_id", "xuanbo_world"))
 	var pos: Array = pc.location.get("position", [0.0, 0.0, 12.0])
 	var cur_x := float(pos[0]) if pos.size() >= 3 else 0.0
 	var cur_z := float(pos[2]) if pos.size() >= 3 else 12.0
-	var area_name := "城区安全区（自然回血回蓝）" if cur_z >= 2.0 else "郊外演武林（野怪出没区）"
-	_panel_body.add_child(_make_label(
-		"当前位置：%s\n坐标：(%.1f, %.1f)\n\n" % [area_name, cur_x, cur_z]
-		+ "【南侧 · 泫勃派城区安全区 (Z ≥ 2)】\n"
-		+ "  • 曹彬（任务）：(-4.5, 9.5) — 接取/交付 [泫勃除妖]\n"
-		+ "  • 银娇龙（补给商）：(4.5, 9.5) — 买卖药品、装备与强化石\n"
-		+ "  • 刀剑笑（铁匠）：(-6.8, 14.0) — 武器与防具强化\n\n"
-		+ "【北侧 · 郊外演武林 (Z < 2)】\n"
-		+ "  • 野猪：(-5.5, -10.0) / (6.5, -14.0)\n"
-		+ "  • 竹林兽：(-4.0, -20.0) / (5.0, -22.0)\n"
-		+ "  • 山狼头领（精英）：(0.0, -27.0) — 掉落强化石",
-		14,
-		COLOR_TEXT
-	))
-	var return_btn := _make_button("一键回城（返回安全区广场）", func(): return_to_town_requested.emit())
+	var map_cn := "千竹岭" if cur_map == "qianzhu_ridge" else "泫勃派"
+	_panel_title.text = "%s导览图" % map_cn
+	if cur_map == "qianzhu_ridge":
+		var area_name := "千竹林营地安全区（自然回血回蓝）" if cur_z >= 2.0 else "千竹岭深林（高阶妖兽出没）"
+		_panel_body.add_child(_make_label(
+			"当前地图：千竹岭 — %s\n坐标：(%.1f, %.1f)\n\n" % [area_name, cur_x, cur_z]
+			+ "【南侧 · 千竹林营地 (Z ≥ 2)】\n"
+			+ "  • 千竹守卫（任务）：(-4.0, 10.0) — 接取/交付 [千竹清剿]\n"
+			+ "  • 传送阵（返回泫勃派）：(0.0, 16.0)\n\n"
+			+ "【北侧 · 千竹岭深林 (Z < 2)】\n"
+			+ "  • 竹林巨兽：(-6.5, -12.0) / (6.5, -15.0)\n"
+			+ "  • 苍狼王：(-4.5, -24.0) / (5.5, -26.0)",
+			14,
+			COLOR_TEXT
+		))
+	else:
+		var area_name := "城区安全区（自然回血回蓝）" if cur_z >= 2.0 else "郊外演武林（野怪出没区）"
+		_panel_body.add_child(_make_label(
+			"当前地图：泫勃派 — %s\n坐标：(%.1f, %.1f)\n\n" % [area_name, cur_x, cur_z]
+			+ "【南侧 · 泫勃派城区安全区 (Z ≥ 2)】\n"
+			+ "  • 曹彬（任务）：(-4.5, 9.5) — 接取/交付 [泫勃除妖] 与一转晋级\n"
+			+ "  • 银娇龙（补给商）：(4.5, 9.5) — 买卖药品、装备与强化石\n"
+			+ "  • 刀剑笑（铁匠）：(-6.8, 14.0) — 武器与防具强化\n\n"
+			+ "【北侧 · 郊外演武林 (Z < 2)】\n"
+			+ "  • 野猪 / 竹林兽 / 山狼头领 (0.0, -27.0)\n"
+			+ "  • 北境传送阵（前往千竹岭）：(0.0, -32.0)",
+			14,
+			COLOR_TEXT
+		))
+	var nav_row := HBoxContainer.new()
+	nav_row.add_theme_constant_override("separation", 8)
+	_panel_body.add_child(nav_row)
+	var return_btn := _make_button("一键回城（安全区）", func(): return_to_town_requested.emit())
 	return_btn.name = "ReturnToTownButton"
-	_panel_body.add_child(return_btn)
+	nav_row.add_child(return_btn)
+	var target_map := "xuanbo_world" if cur_map == "qianzhu_ridge" else "qianzhu_ridge"
+	var travel_label := "传送回泫勃派" if cur_map == "qianzhu_ridge" else "传送前往千竹岭"
+	var travel_btn := _make_button(travel_label, func(): map_travel_requested.emit(target_map))
+	travel_btn.name = "MapTravelButton"
+	nav_row.add_child(travel_btn)
+
+
+func _render_npc_qianzhu_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "千竹岭守卫 · 凌云"
+	var qz := pc.qianzhu_quest
+	var status: String = str(qz.get("status", "not_started"))
+	if status == "not_started":
+		_panel_body.add_child(_make_label("凌云：「千竹岭深林近来涌现竹林巨兽与苍狼王，极为凶猛。少侠可愿前往清剿 2 只高阶妖兽？」", 15, COLOR_TEXT))
+		var btn := _make_button("接取任务：千竹清剿", func(): qianzhu_accept_requested.emit())
+		btn.name = "AcceptQianzhuQuestButton"
+		_panel_body.add_child(btn)
+	elif status == "in_progress":
+		_panel_body.add_child(_make_label("凌云：「少侠务必小心！目前进度：%d / 2 只高阶妖兽。」" % int(qz.get("kills", 0)), 15, COLOR_TEXT))
+	elif status == "completed":
+		_panel_body.add_child(_make_label("凌云：「果真英雄出少年！这是 300 经验、800 两银两与 2 颗强化石！」", 15, COLOR_ACCENT))
+		var btn := _make_button("交付千竹清剿并领奖", func(): qianzhu_turn_in_requested.emit())
+		btn.name = "TurnInQianzhuQuestButton"
+		_panel_body.add_child(btn)
+	else:
+		_panel_body.add_child(_make_label("凌云：「多谢少侠相助，千竹岭已恢复安宁！」", 15, COLOR_MUTED))
 
 
 func _render_warehouse_panel(pc: PlayableCharacter) -> void:

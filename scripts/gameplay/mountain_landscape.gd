@@ -29,6 +29,11 @@ static func build(parent: Node3D, entrance: Vector3, title: String, radius: floa
 	sun.light_angular_distance = 0.4
 	sun.shadow_enabled = true
 	parent.add_child(sun)
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-24, 145, 0)
+	fill.light_color = Color("#ffe2d5")
+	fill.light_energy = 0.46
+	parent.add_child(fill)
 	_gate(parent, entrance, title)
 	_terrace(parent, radius)
 
