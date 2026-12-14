@@ -11,6 +11,7 @@ const ARCHIVE_REPOSITORY := preload("res://scripts/archive_repository.gd")
 const ARCHIVE_MENU: Script = preload("res://scripts/archive_menu.gd")
 const SETTINGS_RUNTIME: Script = preload("res://scripts/settings_runtime.gd")
 const XUANBO_CITY: PackedScene = preload("res://scenes/xuanbo_city.tscn")
+const XUANBO_WORLD: PackedScene = preload("res://scenes/xuanbo_world.tscn")
 const TRAINING_YARD: PackedScene = preload("res://scenes/training_yard.tscn")
 
 var app_state: AppState = AppState.LOADING
@@ -67,6 +68,7 @@ func _ready() -> void:
 		_fail("无法创建本地档案界面。")
 		return
 	_archive_menu.connect("city_requested", _enter_xuanbo_city)
+	_archive_menu.connect("world_requested", _enter_xuanbo_world)
 	_archive_menu.connect("practice_requested", _enter_training_yard)
 	_archive_menu.connect("quit_requested", _quit_application)
 	_archive_menu.connect("session_settings_changed", _apply_session_settings)
@@ -192,6 +194,7 @@ static func validate_runtime_config(config_dir: String = CONFIG_DIRECTORY) -> St
 		CHARACTER_CATALOG.CONFIG_PATH: CHARACTER_CATALOG.validate_config,
 		CHARACTER_CATALOG.TEMPLATE_PATH: CHARACTER_CATALOG.validate_templates,
 		CHARACTER_CATALOG.STORY_PATH: CHARACTER_CATALOG.validate_story,
+		CHARACTER_CATALOG.MAP_NAMES_PATH: CHARACTER_CATALOG.validate_map_names,
 		SETTINGS_CONFIG.PATH: SETTINGS_CONFIG.validate_config,
 	}
 	if config_dir == CONFIG_DIRECTORY:
@@ -284,14 +287,38 @@ func _on_pause_visibility_changed() -> void:
 	get_tree().paused = _pause_dialog.visible
 
 
-func _enter_xuanbo_city(profile_name: String, identity: Dictionary) -> void:
+func _enter_xuanbo_city(profile_name: String, selection: Dictionary) -> void:
 	if app_state != AppState.MAIN_MENU:
 		return
+	_pause_dialog.dialog_text = "返回档案将结束本次预览或演练，进度不会保存。"
 	var city := XUANBO_CITY.instantiate()
 	city.profile_name = profile_name
-	city.preview_identity = identity
+	city.saved_selection = selection
 	city.settings_requested.connect(_open_world_settings)
 	_enter_scene(city)
+
+
+func _enter_xuanbo_world(
+	profile_id: String,
+	profile_name: String,
+	revision: int,
+	character_record: Dictionary,
+	repository: RefCounted
+) -> void:
+	if app_state != AppState.MAIN_MENU:
+		return
+	_pause_dialog.dialog_text = "返回档案将自动保存当前角色进度。"
+	var world := XUANBO_WORLD.instantiate()
+	world.setup_session(
+		profile_id,
+		profile_name,
+		revision,
+		character_record,
+		repository,
+		float(_session_settings.get("camera_distance", 7.0))
+	)
+	world.settings_requested.connect(_open_world_settings)
+	_enter_scene(world)
 
 
 func _enter_training_yard() -> void:
@@ -320,9 +347,12 @@ func _enter_scene(scene: Node) -> void:
 func _return_to_archive_menu() -> void:
 	if app_state != AppState.IN_GAME:
 		return
+	if _active_scene != null and _active_scene.has_method("save_before_exit"):
+		_active_scene.call("save_before_exit")
 	_active_scene.queue_free()
 	_active_scene = null
 	_archive_menu.show()
+	_archive_menu.call("_refresh_profiles", true)
 	app_state = AppState.MAIN_MENU
 
 

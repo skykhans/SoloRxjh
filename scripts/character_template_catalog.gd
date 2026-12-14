@@ -4,6 +4,7 @@ const CONFIG_LOADER := preload("res://scripts/config_loader.gd")
 const CONFIG_PATH := "res://assets/config/character_creation.json"
 const TEMPLATE_PATH: String = "res://assets/config/character_templates.json"
 const STORY_PATH := "res://assets/config/story_start.json"
+const MAP_NAMES_PATH := "res://assets/config/map_names.json"
 const CREATION_CONTRACT_PATH: String = "res://docs/contracts/角色创建.v1.json"
 const WORLD_GRAPH_PATH: String = "res://docs/contracts/世界图谱.v1.json"
 const STRICT_JSON: Script = preload("res://scripts/strict_json.gd")
@@ -179,6 +180,15 @@ static func preview_catalog() -> Dictionary:
 	return result
 
 
+static func validate_map_names(data: Dictionary) -> String:
+	if data.is_empty():
+		return "地图名称表为空。"
+	for id: String in data:
+		if id.strip_edges().is_empty() or not data[id] is String or data[id].strip_edges().is_empty():
+			return "地图标识或名称无效。"
+	return ""
+
+
 static func validate_story(data: Dictionary) -> String:
 	var quests: Variant = data.get("quests")
 	var initial: Variant = data.get("new_character_initial")
@@ -285,6 +295,11 @@ static func _validate_registry(document: Dictionary) -> Dictionary:
 		):
 			return _failure("Character template item registry has an invalid or duplicate ID.")
 		items_by_id[item_value["item_id"]] = item_value
+	for grant: Dictionary in INITIAL_BAG_GRANTS:
+		var item: Dictionary = items_by_id.get(grant["item_id"], {})
+		var price: Variant = item.get("buy_price")
+		if not (price is int or price is float) or price < 1 or price > 9007199254740991 or price != floor(price):
+			return _failure("初始药品购买价格无效。")
 
 	var attack_profiles: Dictionary = {}
 	for attack_value: Variant in document["basic_attack_profiles"]:

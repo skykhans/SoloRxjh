@@ -91,7 +91,7 @@ static func build_character_identity(
 	if not validation["ok"]:
 		return validation
 	if (
-		plan["character_id"] != validation["identity"]["character_id"]
+		not is_same(plan["character_id"], validation["identity"]["character_id"])
 		or not _is_lower_hex(plan["rules_hash"], 64)
 		or not _is_lower_hex(plan["initial_character_digest"], 64)
 		or not _is_safe_integer(
@@ -270,8 +270,8 @@ static func _is_valid_profile_id(value: String) -> bool:
 	return true
 
 
-static func _is_lower_hex(value: String, expected_length: int) -> bool:
-	if value.length() != expected_length:
+static func _is_lower_hex(value: Variant, expected_length: int) -> bool:
+	if not value is String or value.length() != expected_length:
 		return false
 	for index: int in range(value.length()):
 		var codepoint: int = value.unicode_at(index)

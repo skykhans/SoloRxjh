@@ -13,6 +13,7 @@ $originalTemp = $env:TEMP
 $profileTests = @(
 	"archive_file_lease_smoke.gd",
 	"archive_capacity_smoke.gd",
+	"legacy_profile_smoke.gd",
 	"p2_archive_profile_smoke.gd",
 	"p2_archive_profile_settings_smoke.gd",
 	"quit_menu_smoke.gd",
@@ -60,7 +61,7 @@ try {
 
 	foreach ($testName in $profileTests) {
 		$saveRoot = Join-Path $testRoot ([guid]::NewGuid().ToString("N"))
-		if ($testName -eq "settings_menu_smoke.gd") {
+		if ($testName -in "settings_menu_smoke.gd", "legacy_profile_smoke.gd") {
 			$testOutput = & $godotPath --headless --path $projectPath --script "res://tests/$testName" -- --save-dir $saveRoot 2>&1 | Out-String
 		}
 		else {

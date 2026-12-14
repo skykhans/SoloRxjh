@@ -241,6 +241,7 @@ func _check_rules() -> bool:
 		and paths.has("res://assets/config/character_creation.json")
 		and paths.has("res://assets/config/character_templates.json")
 		and paths.has("res://assets/config/story_start.json")
+		and paths.has("res://assets/config/map_names.json")
 		and paths.has("res://assets/config/empty_profile.json")
 		and paths.has("res://assets/config/settings.json")
 		and paths.has("res://assets/shaders/training_yard_ground.gdshader")

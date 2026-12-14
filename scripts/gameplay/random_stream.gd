@@ -24,7 +24,7 @@ static func validate_state(state: Variant) -> String:
 		return "Random state must be an object."
 	if state.size() != 3:
 		return "Random state must contain exactly three fields."
-	if state.get("algorithm") != ALGORITHM:
+	if not is_same(state.get("algorithm"), ALGORITHM):
 		return "Random state algorithm is unsupported."
 	if typeof(state.get("seed_hex")) != TYPE_STRING:
 		return "Random state seed_hex must be a string."

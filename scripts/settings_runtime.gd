@@ -160,10 +160,13 @@ func _apply_display(settings: Dictionary, validate_display_capability: bool) -> 
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 		DisplayServer.window_set_size(requested_size)
 	else:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN)
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 		var screen: int = DisplayServer.window_get_current_screen()
 		var native_size: Vector2i = DisplayServer.screen_get_size(screen)
-		if DisplayServer.window_get_size() != native_size:
+		if validate_display_capability and (
+			DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN
+			or DisplayServer.window_get_size() != native_size
+		):
 			return "当前显示器未能应用无边框全屏尺寸。"
 	DisplayServer.window_set_vsync_mode(
 		DisplayServer.VSYNC_ENABLED if settings["vsync_enabled"] else DisplayServer.VSYNC_DISABLED

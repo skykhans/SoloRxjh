@@ -1,7 +1,14 @@
 extends Control
 
 signal practice_requested
-signal city_requested(profile_name: String, identity: Dictionary)
+signal city_requested(profile_name: String, selection: Dictionary)
+signal world_requested(
+	profile_id: String,
+	profile_name: String,
+	revision: int,
+	character_record: Dictionary,
+	repository: RefCounted
+)
 signal quit_requested
 signal session_settings_changed(settings: Dictionary)
 
@@ -52,6 +59,13 @@ var _settings_apply_generation: int = 0
 var _settings_profile_id: String = ""
 var _settings_profile_name: String = ""
 var _settings_profile_revision: int = 0
+var _create_char_dialog: ConfirmationDialog
+var _create_char_name: LineEdit
+var _create_char_class: OptionButton
+var _create_char_body: OptionButton
+var _create_char_error: Label
+var _create_char_profile_id: String = ""
+var _create_char_profile_revision: int = 0
 
 
 func _init(profiles_directory: String = "") -> void:
@@ -207,6 +221,7 @@ func _build_layout() -> void:
 	_build_delete_dialog()
 	_build_settings_dialog()
 	_build_quit_dialog()
+	_build_create_character_dialog()
 
 
 func _build_valley_background() -> void:
@@ -358,8 +373,9 @@ func _build_delete_dialog() -> void:
 func _build_settings_dialog() -> void:
 	_settings_dialog = ConfirmationDialog.new()
 	_settings_dialog.title = "设置"
-	_settings_dialog.dialog_text = "应用后立即作用于本次会话；之后新建的档案会保存这些设置。"
+	_settings_dialog.dialog_hide_on_ok = false
 	_settings_dialog.get_ok_button().text = "应用"
+	_settings_dialog.get_cancel_button().text = "取消"
 	_settings_dialog.confirmed.connect(_on_settings_confirmed)
 	_settings_dialog.canceled.connect(_on_settings_cancelled)
 	var content: VBoxContainer = VBoxContainer.new()
@@ -438,6 +454,71 @@ func _build_quit_dialog() -> void:
 	add_child(_quit_dialog)
 
 
+func _build_create_character_dialog() -> void:
+	_create_char_dialog = ConfirmationDialog.new()
+	_create_char_dialog.name = "CreateCharacterDialog"
+	_create_char_dialog.title = "创建角色"
+	_create_char_dialog.dialog_hide_on_ok = false
+	_create_char_dialog.get_ok_button().text = "创建并进入江湖"
+	_create_char_dialog.get_cancel_button().text = "取消"
+	_create_char_dialog.confirmed.connect(_on_create_character_confirmed)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 10)
+	_create_char_dialog.add_child(content)
+
+	var name_row := HBoxContainer.new()
+	content.add_child(name_row)
+	var name_label := Label.new()
+	name_label.text = "角色姓名"
+	name_label.custom_minimum_size.x = 96.0
+	name_row.add_child(name_label)
+	_create_char_name = LineEdit.new()
+	_create_char_name.placeholder_text = "2～12个字符（例如：清风）"
+	_create_char_name.max_length = 12
+	_create_char_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_row.add_child(_create_char_name)
+
+	var class_row := HBoxContainer.new()
+	content.add_child(class_row)
+	var class_label := Label.new()
+	class_label.text = "选择职业"
+	class_label.custom_minimum_size.x = 96.0
+	class_row.add_child(class_label)
+	_create_char_class = OptionButton.new()
+	_create_char_class.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_create_char_class.add_item("剑客（推荐）")
+	_create_char_class.set_item_metadata(0, "sword")
+	_create_char_class.add_item("刀客")
+	_create_char_class.set_item_metadata(1, "blade")
+	_create_char_class.add_item("枪客")
+	_create_char_class.set_item_metadata(2, "spear")
+	_create_char_class.add_item("医师")
+	_create_char_class.set_item_metadata(3, "physician")
+	_create_char_class.add_item("弓手")
+	_create_char_class.set_item_metadata(4, "archer")
+	class_row.add_child(_create_char_class)
+
+	var body_row := HBoxContainer.new()
+	content.add_child(body_row)
+	var body_label := Label.new()
+	body_label.text = "角色体型"
+	body_label.custom_minimum_size.x = 96.0
+	body_row.add_child(body_label)
+	_create_char_body = OptionButton.new()
+	_create_char_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_create_char_body.add_item("男侠")
+	_create_char_body.set_item_metadata(0, "male_standard")
+	_create_char_body.add_item("女侠")
+	_create_char_body.set_item_metadata(1, "female_standard")
+	body_row.add_child(_create_char_body)
+
+	_create_char_error = Label.new()
+	_create_char_error.add_theme_color_override("font_color", COLOR_ERROR)
+	_create_char_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(_create_char_error)
+	add_child(_create_char_dialog)
+
+
 func _on_quit_pressed() -> void:
 	_quit_dialog.popup_centered()
 
@@ -506,17 +587,31 @@ func _populate_settings_dialog() -> void:
 			var pair: Array = control
 			var slider: HSlider = pair[0]
 			var value_label: Label = pair[1]
-			slider.value = float(_settings_values[key])
+			slider.set_value_no_signal(float(_settings_values[key]))
 			value_label.text = "%d%%" % roundi(slider.value * 100.0)
 			var callback: Callable = _on_volume_changed.bind(key, value_label)
 			if not slider.value_changed.is_connected(callback):
 				slider.value_changed.connect(callback)
-		elif control is OptionButton:
+		elif key != "window_resolution":
 			var option: OptionButton = control
 			var values: Array = option.get_meta("setting_values")
-			for index: int in range(values.size()):
-				if values[index] == _settings_values[key]:
-					option.select(index)
+			var index := values.find(_settings_values[key])
+			option.select(index)
+			if key == "camera_distance" and index == -1:
+				option.text = "%s米" % _settings_values[key]
+	_update_resolution_control()
+
+
+func _update_resolution_control() -> void:
+	var option: OptionButton = _settings_controls["window_resolution"]
+	option.disabled = _settings_values["window_mode"] == "borderless_fullscreen"
+	if option.disabled:
+		var desktop := DisplayServer.screen_get_size(DisplayServer.window_get_current_screen())
+		option.select(-1)
+		option.text = "%d × %d（桌面）" % [desktop.x, desktop.y]
+	else:
+		var values: Array = option.get_meta("setting_values")
+		option.select(values.find(_settings_values["window_resolution"]))
 
 
 func _on_volume_changed(value: float, key: String, value_label: Label) -> void:
@@ -532,11 +627,16 @@ func _on_settings_option_selected(index: int, key: String) -> void:
 		if values[index] is Array
 		else values[index]
 	)
+	if key == "window_mode":
+		_update_resolution_control()
 
 
 func _on_settings_confirmed() -> void:
 	var candidate: Dictionary = _settings_values.duplicate(true)
-	if not _apply_settings(candidate) or _settings_profile_id.is_empty():
+	if not _apply_settings(candidate):
+		return
+	_settings_dialog.hide()
+	if _settings_profile_id.is_empty():
 		return
 
 	var result: Dictionary = _repository.save_profile_settings(
@@ -560,7 +660,7 @@ func _on_settings_confirmed() -> void:
 			else "档案设置没有变化：%s" % _settings_profile_name
 		)
 		_status.add_theme_color_override("font_color", COLOR_ACCENT)
-	_refresh_profiles()
+	_refresh_profiles(true)
 	_settings_profile_id = ""
 	_settings_profile_name = ""
 	_settings_profile_revision = 0
@@ -586,6 +686,9 @@ func set_confirmed_session_settings(settings: Dictionary) -> void:
 
 
 func show_settings_error(message: String) -> void:
+	if _settings_dialog.visible:
+		_settings_dialog.dialog_text = message
+		return
 	_status.text = message
 	_status.add_theme_color_override("font_color", COLOR_ERROR)
 
@@ -771,25 +874,57 @@ func _make_profile_row(profile: Dictionary) -> Control:
 		else profile.get("error", "档案不可用")
 	)
 	if read_only and profile["valid"]:
-		detail.text = "旧版只读 · %s · 仅预览角色" % profile["selected_identity"]["name"]
+		var character: Dictionary = profile["selection"]["character"]
+		detail.text = "旧版只读 · %s · %d 条历程" % [
+			character["identity"]["name"], character["local_journey"]["events"].size(),
+		]
+	elif profile.get("valid", false) and profile.get("selection", {}).get("playable", false):
+		var char_rec: Dictionary = profile["selection"]["character"]
+		var ps: Dictionary = char_rec.get("playable_state", {})
+		detail.text = "%s · %s Lv.%d · 修订 %d" % [
+			char_rec["identity"]["name"],
+			ps.get("class_name_cn", "剑客"),
+			int(ps.get("level", 1)),
+			profile["revision"],
+		]
 	detail.add_theme_font_size_override("font_size", 14)
 	detail.add_theme_color_override("font_color", COLOR_MUTED)
 	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	text.add_child(detail)
 
-	var load_button := _make_button("预览" if read_only else "载入", true)
+	var is_playable: bool = profile.get("valid", false) and profile.get("selection", {}).get("playable", false)
+	var load_label: String = "预览" if read_only else ("进入" if is_playable else "载入")
+	var load_button := _make_button(load_label, true)
 	load_button.name = "LoadProfileButton"
-	load_button.custom_minimum_size = Vector2(82.0, 46.0)
+	load_button.custom_minimum_size = Vector2(68.0, 46.0)
 	load_button.disabled = not _all_profiles_valid or not profile.get("valid", false)
-	load_button.tooltip_text = "应用档案设置并预览泫勃派，不写入游戏进度"
+	load_button.tooltip_text = (
+		"进入泫勃派开始游玩并支持存档"
+		if is_playable
+		else "应用档案设置并预览泫勃派，不写入游戏进度"
+	)
 	if profile.get("valid", false):
 		load_button.pressed.connect(
 			_on_load_pressed.bind(profile["profile_id"], int(profile["revision"]))
 		)
 	row_content.add_child(load_button)
 
+	var char_button: Button = _make_button("建角", false)
+	char_button.name = "CreateCharacterButton"
+	char_button.custom_minimum_size = Vector2(68.0, 46.0)
+	char_button.disabled = not editable or int(profile.get("character_count", 0)) >= 6
+	char_button.tooltip_text = "在此档案中创建新角色并进入江湖"
+	if editable:
+		char_button.pressed.connect(
+			_on_create_character_pressed.bind(
+				profile["profile_id"],
+				int(profile["revision"])
+			)
+		)
+	row_content.add_child(char_button)
+
 	var rename_button: Button = _make_button("改名", false)
-	rename_button.custom_minimum_size = Vector2(82.0, 46.0)
+	rename_button.custom_minimum_size = Vector2(68.0, 46.0)
 	rename_button.disabled = not editable
 	if editable:
 		rename_button.pressed.connect(
@@ -802,7 +937,7 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	row_content.add_child(rename_button)
 
 	var settings_button: Button = _make_button("设置", false)
-	settings_button.custom_minimum_size = Vector2(82.0, 46.0)
+	settings_button.custom_minimum_size = Vector2(68.0, 46.0)
 	settings_button.disabled = not editable
 	if editable:
 		settings_button.pressed.connect(
@@ -816,7 +951,7 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	row_content.add_child(settings_button)
 
 	var delete_button: Button = _make_button("删除", false)
-	delete_button.custom_minimum_size = Vector2(82.0, 46.0)
+	delete_button.custom_minimum_size = Vector2(68.0, 46.0)
 	delete_button.disabled = not editable
 	if editable:
 		delete_button.pressed.connect(
@@ -888,10 +1023,61 @@ func _on_load_pressed(profile_id: String, revision: int) -> void:
 			if profile["profile_id"] != profile_id or profile["revision"] != revision:
 				continue
 			if _apply_settings(profile["data"]["settings"]):
-				city_requested.emit(profile["profile_name"], profile["selected_identity"])
+				if profile.get("selection", {}).get("playable", false):
+					world_requested.emit(
+						profile["profile_id"],
+						profile["profile_name"],
+						int(profile["revision"]),
+						profile["selection"]["character"],
+						_repository
+					)
+				else:
+					city_requested.emit(profile["profile_name"], profile["selection"])
 			return
 	show_settings_error("档案已变更或无法验证，请重新选择。")
 	_refresh_profiles(true)
+
+
+func _on_create_character_pressed(profile_id: String, revision: int) -> void:
+	_create_char_profile_id = profile_id
+	_create_char_profile_revision = revision
+	_create_char_name.clear()
+	_create_char_class.select(0)
+	_create_char_body.select(0)
+	_create_char_error.text = ""
+	_create_char_dialog.popup_centered(Vector2i(520, 310))
+	_create_char_name.grab_focus()
+
+
+func _on_create_character_confirmed() -> void:
+	if _create_char_profile_id.is_empty():
+		return
+	var class_id: String = str(_create_char_class.get_item_metadata(_create_char_class.selected))
+	var body_type: String = str(_create_char_body.get_item_metadata(_create_char_body.selected))
+	var result: Dictionary = _repository.create_playable_character(
+		_create_char_profile_id,
+		_create_char_profile_revision,
+		_create_char_name.text,
+		class_id,
+		body_type
+	)
+	if not result.get("ok", false):
+		_create_char_error.text = result.get("error", "创建角色失败")
+		return
+	_create_char_dialog.hide()
+	var profile: Dictionary = result["profile"]
+	var character: Dictionary = result["character"]
+	_refresh_profiles(true)
+	_status.text = "角色创建成功：%s" % character["identity"]["name"]
+	_status.add_theme_color_override("font_color", COLOR_ACCENT)
+	if _apply_settings(profile["data"]["settings"]):
+		world_requested.emit(
+			profile["profile_id"],
+			profile["profile_name"],
+			int(profile["revision"]),
+			character,
+			_repository
+		)
 
 
 func _on_rename_pressed(profile_id: String, profile_name: String, revision: int) -> void:

@@ -53,19 +53,6 @@ func configure() -> Dictionary:
 	return {"ok": true}
 
 
-func select_identity(identity: Dictionary) -> void:
-	_name_input.text = identity["name"]
-	for field: String in _choices:
-		var value: String = identity["class_id"] if field == "class_id" else identity["appearance"][field]
-		var option: OptionButton = _choices[field]
-		for index: int in option.item_count:
-			if option.get_item_metadata(index) == value:
-				option.select(index)
-				break
-	_refresh()
-	_apply()
-
-
 func _add_field(caption: String, control: Control) -> void:
 	var label := Label.new()
 	label.text = caption

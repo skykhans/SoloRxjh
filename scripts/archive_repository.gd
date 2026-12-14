@@ -8,6 +8,8 @@ const EMPTY_PROFILE_V5_SHA256 := "d76f82cd47579d67510f6140aa1632248ab4ba2c5ea9f6
 const CONFIG_LOADER := preload("res://scripts/config_loader.gd")
 const SETTINGS_CONFIG := preload("res://scripts/settings_config.gd")
 const CREATION := preload("res://scripts/character_creation_command.gd")
+const PLAYABLE_CHARACTER := preload("res://scripts/gameplay/playable_character.gd")
+const RANDOM_STREAM := preload("res://scripts/gameplay/random_stream.gd")
 const ARCHIVE_FILE_LEASE: Script = preload("res://scripts/archive_file_lease.gd")
 const UNICODE_NORMALIZER: Script = preload("res://scripts/unicode15_normalizer.gd")
 const STRICT_JSON: Script = preload("res://scripts/strict_json.gd")
@@ -831,11 +833,17 @@ func _validate_profile(profile: Dictionary, file_name: String) -> Dictionary:
 	if profile.size() != 75 or not profile.has_all(["profile_id", "profile_name", "settings", "revision"]):
 		return _failure("档案不符合正式schema：必须包含完整的75个字段。")
 	var defaults: Dictionary = _template["data"]
-	var journey: bool = profile.get("characters") is Array and not profile["characters"].is_empty()
+	var has_characters: bool = profile.get("characters") is Array and not profile["characters"].is_empty()
+	var is_legacy_journey: bool = (
+		has_characters
+		and profile["characters"][0] is Dictionary
+		and profile["characters"][0].has("local_journey")
+	)
+	var is_playable: bool = has_characters and not is_legacy_journey
 	for field: String in defaults:
 		if not profile.has(field):
 			return _failure("档案不符合正式schema：缺少 %s" % field)
-		if field == "revision" or (journey and field in [
+		if field == "revision" or (has_characters and field in [
 			"selected_character_id", "characters", "character_creation_events", "settlement_next_id",
 		]):
 			continue
@@ -871,16 +879,21 @@ func _validate_profile(profile: Dictionary, file_name: String) -> Dictionary:
 		return _failure("档案settings无效：%s" % settings_error)
 
 	var selected: Dictionary = {}
-	if journey:
+	if is_legacy_journey:
 		var inspection := _inspect_local_journey(profile)
 		if not inspection["ok"]:
 			return inspection
-		selected = inspection["identity"]
+		selected = inspection["selection"]
+	elif is_playable:
+		var playable_inspection := _inspect_playable_characters(profile)
+		if not playable_inspection["ok"]:
+			return playable_inspection
+		selected = playable_inspection["selection"]
 	return {
 		"ok": true,
 		"valid": true,
-		"read_only": journey,
-		"selected_identity": selected,
+		"read_only": is_legacy_journey,
+		"selection": selected,
 		"error": "",
 		"file_name": file_name,
 		"profile_id": profile_id,
@@ -901,24 +914,27 @@ func _inspect_local_journey(profile: Dictionary) -> Dictionary:
 		or not profile["selected_character_id"] is String
 	):
 		return _failure("旧版档案的角色与创建记录不匹配。")
-	var identities := {}
+	var by_id := {}
 	for character: Variant in characters:
 		if not character is Dictionary or not character.get("local_journey") is Dictionary:
 			return _failure("暂不支持此角色档案格式。")
 		var journey: Dictionary = character["local_journey"]
-		if not _legacy_integer(journey.get("format_version"), 15) or not journey.get("events") is Array:
+		if (
+			not _legacy_integer(journey.get("format_version"), 15) or not journey.get("events") is Array
+			or not CREATION._is_lower_hex(journey.get("rules_hash"), 64)
+		):
 			return _failure("无法识别旧版角色历程。")
 		var checked: Dictionary = CREATION.IDENTITY_VALIDATOR.validate(character.get("identity"))
-		if not checked["ok"] or identities.has(checked["identity"]["character_id"]):
+		if not checked["ok"] or by_id.has(checked["identity"]["character_id"]):
 			return _failure("旧版角色身份无效或重复。")
-		identities[checked["identity"]["character_id"]] = checked["identity"]
-	var selected: Variant = identities.get(profile["selected_character_id"])
-	if selected == null:
+		by_id[checked["identity"]["character_id"]] = character
+	if not by_id.has(profile["selected_character_id"]):
 		return _failure("所选角色不在此档案中。")
+	var selection := {}
 	for index: int in range(events.size()):
 		var event: Variant = events[index]
 		if (
-			not event is Dictionary or event.get("phase") != "committed"
+			not event is Dictionary or not is_same(event.get("phase"), "committed")
 			or not event.get("command") is Dictionary or not event.get("identity") is Dictionary
 			or not event.get("plan") is Dictionary or not event["plan"].get("random_state") is Dictionary
 		):
@@ -942,10 +958,345 @@ func _inspect_local_journey(profile: Dictionary) -> Dictionary:
 		plan["reservation_profile_revision"] = int(revision) + 1
 		plan["random_state"]["next_block"] = 0
 		var result := CREATION.build_character_identity(command, profile["profile_id"], allocation, plan)
-		if not result["ok"] or identities.get(plan["character_id"]) != result["identity"]:
+		if (
+			not result["ok"] or not by_id.has(plan["character_id"])
+			or by_id[plan["character_id"]]["identity"] != result["identity"]
+		):
 			return _failure("旧版角色与创建记录的身份不一致。")
-		identities.erase(plan["character_id"])
-	return {"ok": true, "identity": selected}
+		if plan["character_id"] == profile["selected_character_id"]:
+			selection = {"character": by_id[plan["character_id"]], "creation": event}
+		by_id.erase(plan["character_id"])
+	return {"ok": true, "selection": selection}
+
+
+func _inspect_playable_characters(profile: Dictionary) -> Dictionary:
+	var characters: Array = profile["characters"]
+	var events: Variant = profile["character_creation_events"]
+	if (
+		characters.size() > 6
+		or not events is Array
+		or events.size() != characters.size()
+		or not profile["settlement_next_id"] is int
+		or profile["settlement_next_id"] < characters.size()
+		or not profile["selected_character_id"] is String
+	):
+		return _failure("角色档案数据或创建记录无效。")
+	var by_id := {}
+	for character: Variant in characters:
+		var parsed := PLAYABLE_CHARACTER.from_profile_record(character)
+		if not parsed.get("ok", false):
+			return _failure("角色数据无效：%s" % parsed.get("error", "unknown"))
+		var pc: PlayableCharacter = parsed["character"]
+		var cid: String = pc.identity["character_id"]
+		if by_id.has(cid):
+			return _failure("档案中存在重复的角色ID。")
+		by_id[cid] = character
+	var selected_id: String = profile["selected_character_id"]
+	if not by_id.has(selected_id):
+		return _failure("所选角色不在此档案中。")
+	return {
+		"ok": true,
+		"selection": {
+			"character": by_id[selected_id],
+			"playable": true,
+		},
+	}
+
+
+func create_playable_character(
+	profile_id: String,
+	expected_profile_revision: int,
+	raw_name: String,
+	class_id: String,
+	body_type: String = "male_standard"
+) -> Dictionary:
+	if not _is_profile_id(profile_id):
+		return _failure("档案ID无效。")
+	if expected_profile_revision < 1 or expected_profile_revision >= 9007199254740991:
+		return _failure("档案修订无效。")
+	if not _pending_profile_id.is_empty():
+		return _failure("上一笔档案创建结果尚未确认，暂不能创建角色。")
+	var directory_error: String = _ensure_profiles_directory()
+	if not directory_error.is_empty():
+		return _failure(directory_error)
+	var directory_lease: Variant = ARCHIVE_FILE_LEASE.new()
+	var lock_result: Dictionary = directory_lease.try_acquire(_profiles_directory)
+	if not lock_result.get("ok", false):
+		return _failure("无法创建角色：%s" % lock_result.get("error", "unknown"))
+	var result: Dictionary = _create_playable_character_with_lease(
+		directory_lease,
+		profile_id,
+		expected_profile_revision,
+		raw_name,
+		class_id,
+		body_type
+	)
+	if not directory_lease.release():
+		var release_error: String = directory_lease.get_last_error()
+		if result.get("ok", false):
+			result["warning"] = "角色已创建，但目录租约释放失败：%s" % release_error
+		else:
+			result["error"] = "%s；目录租约释放失败：%s" % [
+				result.get("error", "角色创建失败"),
+				release_error,
+			]
+	return result
+
+
+func _create_playable_character_with_lease(
+	directory_lease: Variant,
+	profile_id: String,
+	expected_profile_revision: int,
+	raw_name: String,
+	class_id: String,
+	body_type: String
+) -> Dictionary:
+	var catalog: Dictionary = _scan_profiles(directory_lease)
+	if not catalog.get("ok", false):
+		return catalog
+	if not catalog.get("all_valid", false):
+		return _failure("存在无法完整验证的档案，已停止创建角色。")
+	var target: Dictionary = {}
+	for profile: Dictionary in catalog["profiles"]:
+		if profile["profile_id"] == profile_id:
+			target = profile
+	if target.is_empty():
+		return _failure("未找到目标档案。")
+	var profile_lease: Variant = ARCHIVE_FILE_LEASE.new()
+	var profile_lock: Dictionary = profile_lease.try_acquire(_profiles_directory, profile_id)
+	if not profile_lock.get("ok", false):
+		profile_lease.release()
+		return _failure("无法取得档案租约：%s" % profile_lock.get("error", "unknown"))
+	var result := _commit_playable_character(
+		directory_lease,
+		target,
+		expected_profile_revision,
+		raw_name,
+		class_id,
+		body_type
+	)
+	if not profile_lease.release():
+		var release_error: String = profile_lease.get_last_error()
+		if result.get("ok", false):
+			result["warning"] = "角色已创建，但档案租约释放失败：%s" % release_error
+		else:
+			result["error"] = "%s；档案租约释放失败：%s" % [
+				result.get("error", "角色创建失败"),
+				release_error,
+			]
+	return result
+
+
+func _commit_playable_character(
+	directory_lease: Variant,
+	target: Dictionary,
+	expected_profile_revision: int,
+	raw_name: String,
+	class_id: String,
+	body_type: String
+) -> Dictionary:
+	var latest: Dictionary = _read_published_candidate(directory_lease, target["file_name"])
+	if not latest.get("ok", false):
+		return latest
+	if latest["read_only"]:
+		return _failure("旧版角色档案只读，无法创建新角色。")
+	if latest["profile_id"] != target["profile_id"] or int(latest["revision"]) != expected_profile_revision:
+		return _failure("档案已被其他操作修改，请刷新后重试。")
+	var candidate: Dictionary = latest["data"].duplicate(true)
+	var existing_characters: Array = candidate.get("characters", [])
+	if existing_characters.size() >= 6:
+		return _failure("该档案角色数量已达上限（6 个）。")
+
+	var request_id := "req_%s_%d" % [target["profile_id"].substr(8, 8), int(candidate["settlement_next_id"])]
+	var command := {
+		"request_id": request_id,
+		"expected_profile_revision": expected_profile_revision,
+		"name": raw_name,
+		"class_id": class_id,
+		"appearance": {
+			"body_type": body_type,
+			"hair_style": "hair_01",
+			"hair_color": "ink_black",
+			"skin_tone": "ivory",
+		},
+	}
+	var alloc := CREATION.allocation_candidate(command, target["profile_id"], int(candidate["settlement_next_id"]))
+	if not alloc.get("ok", false):
+		return _failure("角色参数无效：%s" % alloc.get("error", "unknown"))
+	var seed_bytes := Crypto.new().generate_random_bytes(32)
+	var random_state := RANDOM_STREAM.new_state(seed_bytes)
+	var created_at := int(Time.get_unix_time_from_system())
+	var id_res := CREATION.initial_identity(
+		command,
+		target["profile_id"],
+		alloc["identity"],
+		created_at,
+		random_state
+	)
+	if not id_res.get("ok", false):
+		return _failure("角色身份生成失败：%s" % id_res.get("error", "unknown"))
+	var new_name_key := str(id_res["identity"]["name"]).to_lower()
+	for existing: Variant in existing_characters:
+		if existing is Dictionary and str(existing.get("identity", {}).get("name", "")).to_lower() == new_name_key:
+			return _failure("该档案中已存在同名角色。")
+	var pc_res := PLAYABLE_CHARACTER.create_new(id_res["identity"])
+	if not pc_res.get("ok", false):
+		return pc_res
+	var pc: PlayableCharacter = pc_res["character"]
+	var record := pc.to_profile_record()
+	candidate["characters"].append(record)
+	candidate["character_creation_events"].append({
+		"phase": "committed",
+		"identity": alloc["identity"],
+		"command": command,
+		"created_at_utc": created_at,
+	})
+	candidate["settlement_next_id"] = int(candidate["settlement_next_id"]) + 1
+	candidate["selected_character_id"] = pc.identity["character_id"]
+	candidate["revision"] = expected_profile_revision + 1
+
+	var validation := _validate_profile(candidate, target["file_name"])
+	if not validation.get("ok", false):
+		return _failure("创建角色后档案校验失败：%s" % validation.get("error", "unknown"))
+	var serialized: PackedByteArray = (JSON.stringify(candidate, "\t", true, true) + "\n").to_utf8_buffer()
+	var temporary_name := ".%s.create_char.tmp" % target["profile_id"]
+	var directory := DirAccess.open(_profiles_directory)
+	if directory == null:
+		return _failure("无法检查档案临时文件。")
+	if directory.file_exists(temporary_name) or directory.dir_exists(temporary_name):
+		return _failure("存在未决档案临时文件，正式档案保持不变。")
+	var publish_result: Dictionary = directory_lease.publish_bytes(
+		_profiles_directory, temporary_name, target["file_name"], serialized, true
+	)
+	var published := _read_published_candidate(directory_lease, target["file_name"])
+	if published.get("ok", false) and published.get("bytes") == serialized:
+		return {
+			"ok": true,
+			"profile": published,
+			"character": record,
+			"recovered": not publish_result.get("ok", false),
+		}
+	return _failure("角色创建未提交：%s" % publish_result.get("error", "正式档案保持原值"))
+
+
+func save_playable_character(
+	profile_id: String,
+	expected_profile_revision: int,
+	character_record: Dictionary
+) -> Dictionary:
+	if not _is_profile_id(profile_id):
+		return _failure("档案ID无效。")
+	if expected_profile_revision < 1 or expected_profile_revision >= 9007199254740991:
+		return _failure("档案修订无效。")
+	var parsed := PLAYABLE_CHARACTER.from_profile_record(character_record)
+	if not parsed.get("ok", false):
+		return _failure("保存的角色数据无效：%s" % parsed.get("error", "unknown"))
+	var directory_error: String = _ensure_profiles_directory()
+	if not directory_error.is_empty():
+		return _failure(directory_error)
+	var directory_lease: Variant = ARCHIVE_FILE_LEASE.new()
+	var lock_result: Dictionary = directory_lease.try_acquire(_profiles_directory)
+	if not lock_result.get("ok", false):
+		return _failure("无法保存进度：%s" % lock_result.get("error", "unknown"))
+	var result := _save_playable_character_with_lease(
+		directory_lease,
+		profile_id,
+		expected_profile_revision,
+		character_record
+	)
+	if not directory_lease.release():
+		var release_error: String = directory_lease.get_last_error()
+		if result.get("ok", false):
+			result["warning"] = "进度已保存，但目录租约释放失败：%s" % release_error
+		else:
+			result["error"] = "%s；目录租约释放失败：%s" % [
+				result.get("error", "保存进度失败"),
+				release_error,
+			]
+	return result
+
+
+func _save_playable_character_with_lease(
+	directory_lease: Variant,
+	profile_id: String,
+	expected_profile_revision: int,
+	character_record: Dictionary
+) -> Dictionary:
+	var catalog: Dictionary = _scan_profiles(directory_lease)
+	if not catalog.get("ok", false):
+		return catalog
+	var target: Dictionary = {}
+	for profile: Dictionary in catalog.get("profiles", []):
+		if profile["profile_id"] == profile_id:
+			target = profile
+	if target.is_empty():
+		return _failure("未找到目标档案。")
+	var profile_lease: Variant = ARCHIVE_FILE_LEASE.new()
+	var profile_lock: Dictionary = profile_lease.try_acquire(_profiles_directory, profile_id)
+	if not profile_lock.get("ok", false):
+		profile_lease.release()
+		return _failure("无法取得档案保存租约：%s" % profile_lock.get("error", "unknown"))
+	var result := _commit_playable_character_save(
+		directory_lease, target, expected_profile_revision, character_record
+	)
+	if not profile_lease.release():
+		var release_error: String = profile_lease.get_last_error()
+		if result.get("ok", false):
+			result["warning"] = "进度已保存，但档案租约释放失败：%s" % release_error
+		else:
+			result["error"] = "%s；档案租约释放失败：%s" % [
+				result.get("error", "保存进度失败"),
+				release_error,
+			]
+	return result
+
+
+func _commit_playable_character_save(
+	directory_lease: Variant,
+	target: Dictionary,
+	expected_profile_revision: int,
+	character_record: Dictionary
+) -> Dictionary:
+	var latest: Dictionary = _read_published_candidate(directory_lease, target["file_name"])
+	if not latest.get("ok", false):
+		return latest
+	if latest["read_only"]:
+		return _failure("旧版角色档案只读，无法保存。")
+	if latest["profile_id"] != target["profile_id"] or int(latest["revision"]) != expected_profile_revision:
+		return _failure("档案修订已过期，请重新载入。")
+	var candidate: Dictionary = latest["data"].duplicate(true)
+	var target_cid: String = character_record["identity"]["character_id"]
+	var updated := false
+	for idx: int in range(candidate["characters"].size()):
+		if candidate["characters"][idx]["identity"]["character_id"] == target_cid:
+			candidate["characters"][idx] = character_record.duplicate(true)
+			updated = true
+			break
+	if not updated:
+		return _failure("未找到要保存的角色。")
+	candidate["selected_character_id"] = target_cid
+	candidate["revision"] = expected_profile_revision + 1
+	var validation := _validate_profile(candidate, target["file_name"])
+	if not validation.get("ok", false):
+		return _failure("保存后档案校验失败：%s" % validation.get("error", "unknown"))
+	var serialized: PackedByteArray = (JSON.stringify(candidate, "\t", true, true) + "\n").to_utf8_buffer()
+	var temporary_name := ".%s.save_char.tmp" % target["profile_id"]
+	var directory := DirAccess.open(_profiles_directory)
+	if directory == null:
+		return _failure("无法检查档案临时文件。")
+	if directory.file_exists(temporary_name) or directory.dir_exists(temporary_name):
+		return _failure("存在未决保存临时文件，正式档案保持不变。")
+	var publish_result: Dictionary = directory_lease.publish_bytes(
+		_profiles_directory, temporary_name, target["file_name"], serialized, true
+	)
+	var published := _read_published_candidate(directory_lease, target["file_name"])
+	if published.get("ok", false) and published.get("bytes") == serialized:
+		return {
+			"ok": true,
+			"profile": published,
+			"recovered": not publish_result.get("ok", false),
+		}
+	return _failure("保存进度失败：%s" % publish_result.get("error", "正式档案保持原值"))
 
 
 static func _legacy_integer(value: Variant, expected: int) -> bool:

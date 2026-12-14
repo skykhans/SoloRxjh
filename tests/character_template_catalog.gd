@@ -20,7 +20,7 @@ const CLASS_IDS: Array[String] = [
 
 
 func _initialize() -> void:
-	if not _check_creation_config():
+	if not _check_creation_config() or not _check_runtime_sources():
 		quit(1)
 		return
 	var source: String = FileAccess.get_file_as_string(
@@ -332,6 +332,61 @@ func _initialize() -> void:
 
 	print("Character template catalog checks passed.")
 	quit(0)
+
+
+func _check_runtime_sources() -> bool:
+	var templates := CATALOG.CONFIG_LOADER.read_object(CATALOG.TEMPLATE_PATH, CATALOG.validate_templates)
+	var story := CATALOG.CONFIG_LOADER.read_object(CATALOG.STORY_PATH, CATALOG.validate_story)
+	var original := CATALOG.CONFIG_LOADER.read_object("res://docs/contracts/角色初始模板.v1.json")
+	var history := CATALOG.CONFIG_LOADER.read_object("res://docs/contracts/故事冒险门派进度.v1.json")
+	var quests := CATALOG.CONFIG_LOADER.read_object("res://docs/contracts/旧主线迁移.v1.json")
+	var maps := CATALOG.CONFIG_LOADER.read_object(CATALOG.MAP_NAMES_PATH, CATALOG.validate_map_names)
+	var world := CATALOG.CONFIG_LOADER.read_object(CATALOG.WORLD_GRAPH_PATH)
+	for result: Dictionary in [templates, story, original, history, quests, maps, world]:
+		if not _require(result["ok"], result.get("error", "")):
+			return false
+	var names := {}
+	for entry: Dictionary in world["data"]["maps"]:
+		names[entry["map_id"]] = entry["display_name"]
+	if not _require(maps["data"] == names, "Runtime map names differ from the world graph."):
+		return false
+	var config: Dictionary = story["data"]
+	if not _require(
+		_matches_source(templates["data"], original["data"])
+		and history["data"]["target_field"] == "character.quests.retained_story_adventure"
+		and config["new_character_initial"] == history["data"]["new_character_initial"]
+		and _matches_source(config["quests"], quests["data"]["quests"]),
+		"Runtime templates or story fields differ from their source contracts."
+	):
+		return false
+	var reordered := config.duplicate(true)
+	reordered["quests"].reverse()
+	var missing_reward := config.duplicate(true)
+	missing_reward["quests"][1].erase("reward_silver")
+	var wrong_previous := config.duplicate(true)
+	wrong_previous["quests"][2]["prerequisite"] = "Q001 delivered"
+	for invalid: Dictionary in [reordered, missing_reward, wrong_previous]:
+		if not _require(not CATALOG.validate_story(invalid).is_empty(), "Invalid story accepted."):
+			return false
+	return true
+
+
+func _matches_source(value: Variant, source: Variant) -> bool:
+	if typeof(value) != typeof(source):
+		return false
+	if value is Dictionary:
+		for key: String in value:
+			if not source.has(key) or not _matches_source(value[key], source[key]):
+				return false
+		return true
+	if value is Array:
+		if value.size() != source.size():
+			return false
+		for index: int in value.size():
+			if not _matches_source(value[index], source[index]):
+				return false
+		return true
+	return value == source
 
 
 func _check_creation_config() -> bool:

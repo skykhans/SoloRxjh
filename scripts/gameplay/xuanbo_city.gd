@@ -8,6 +8,7 @@ const BACKGROUND_PATH := "res://assets/images/qianzhu_valley_menu.png"
 const FONT_PATH := "res://assets/fonts/NotoSansCJKsc-Regular.otf"
 const VISUAL_STYLE: Script = preload("res://scripts/fang_chen_visual_style.gd")
 const CHARACTER_PREVIEW := preload("res://scripts/character_preview.gd")
+const LEGACY_VIEW := preload("res://scripts/legacy_character_view.gd")
 
 const TEXT := Color("#f0eee4")
 const MUTED := Color("#bbc7bd")
@@ -15,7 +16,8 @@ const ACCENT := Color("#a9d7bd")
 const PANEL := Color("#14211fdc")
 
 var profile_name: String
-var preview_identity: Dictionary
+var saved_selection: Dictionary
+var _saved_panels: Dictionary
 var _overlay: PanelContainer
 var _overlay_title: Label
 var _overlay_body: RichTextLabel
@@ -35,11 +37,10 @@ func _ready() -> void:
 	ui_theme.default_font_size = 16
 	theme = ui_theme
 	_build_scene()
-	if not preview_identity.is_empty():
-		_open_character_preview()
-		if _preview != null:
-			_preview.select_identity(preview_identity)
-			_character_status.text = "只读 · %s  |  仅展示初始配置" % preview_identity["name"]
+	if not saved_selection.is_empty():
+		_saved_panels = LEGACY_VIEW.panels(saved_selection["character"], saved_selection["creation"])
+		_character_status.text = "旧版只读 · %s" % saved_selection["character"]["identity"]["name"]
+		_on_action("character")
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -181,6 +182,8 @@ func _build_hud() -> void:
 	add_child(quick_menu)
 	for item in [["背包", "inventory"], ["角色", "character"], ["武学", "skills"], ["任务", "quests"]]:
 		quick_menu.add_child(_button(item[0], item[1]))
+	if not saved_selection.is_empty():
+		quick_menu.add_child(_button("历程", "history"))
 
 	var shop_menu := VBoxContainer.new()
 	shop_menu.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
@@ -212,6 +215,8 @@ func _build_hud() -> void:
 	chat.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	chat.name = "ChatPanel"
 	var chat_text := _label("泫勃派城区\nC 试配角色    B 初装    K 武学    T 任务\n预览不会保存进度。", 14, MUTED)
+	if not saved_selection.is_empty():
+		chat_text.text = "旧版档案 · 只读\nC 角色    B 背包    K 武学    T 主线\n点击“历程”查看操作记录，无法续玩或保存。"
 	chat_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	chat.add_child(chat_text)
 
@@ -244,8 +249,7 @@ func _build_overlay() -> void:
 	close.pressed.connect(_overlay.hide)
 	heading_row.add_child(close)
 	_overlay_body = RichTextLabel.new()
-	_overlay_body.bbcode_enabled = true
-	_overlay_body.fit_content = true
+	_overlay_body.bbcode_enabled = saved_selection.is_empty()
 	_overlay_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_overlay_body.add_theme_color_override("default_color", MUTED)
 	content.add_child(_overlay_body)
@@ -307,6 +311,12 @@ func _button_style(color: Color) -> StyleBoxFlat:
 
 
 func _on_action(action: String) -> void:
+	if not saved_selection.is_empty() and LEGACY_VIEW.TITLES.has(action):
+		if not _saved_panels["ok"]:
+			_open_panel("旧档读取失败", _saved_panels["error"])
+			return
+		_open_panel(LEGACY_VIEW.TITLES[action] + " · 只读", _saved_panels[action])
+		return
 	match action:
 		"return":
 			exit_requested.emit()
@@ -358,4 +368,5 @@ func _open_panel(title: String, body: String) -> void:
 	_overlay_body.show()
 	_overlay_title.text = title
 	_overlay_body.text = body
+	_overlay_body.scroll_to_line(0)
 	_overlay.show()

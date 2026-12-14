@@ -27,6 +27,24 @@ func _run() -> void:
 		return
 	archive_menu.call("_on_settings_pressed")
 	var confirmed_settings: Dictionary = archive_menu.get("_settings_values").duplicate(true)
+	var mode: OptionButton = controls["window_mode"]
+	var resolution: OptionButton = controls["window_resolution"]
+	var saved_index := resolution.selected
+	mode.select(1)
+	mode.item_selected.emit(1)
+	if not _require(
+		resolution.disabled and resolution.text.contains("桌面")
+			and archive_menu.get("_settings_values")["window_resolution"] == confirmed_settings["window_resolution"],
+		"Borderless mode changed the saved window size or left it editable."
+	):
+		return
+	mode.select(0)
+	mode.item_selected.emit(0)
+	if not _require(
+		not resolution.disabled and resolution.selected == saved_index and not resolution.text.contains("桌面"),
+		"Returning to windowed mode did not restore the preferred resolution."
+	):
+		return
 	var invalid_settings: Dictionary = confirmed_settings.duplicate(true)
 	invalid_settings["window_resolution"] = [1366, 768]
 	application.call("_apply_session_settings", invalid_settings)
@@ -73,6 +91,27 @@ func _run() -> void:
 			9.0
 		),
 		"World entry did not preserve the current session camera setting."
+	):
+		return
+	city.call("_on_action", "settings")
+	await process_frame
+	var world_settings: Dictionary = application.get("_session_settings").duplicate(true)
+	archive_menu.get("_settings_values")["window_resolution"] = [1366, 768]
+	settings_dialog.get_ok_button().pressed.emit()
+	await process_frame
+	if not _require(
+		settings_dialog.visible and settings_dialog.dialog_text.contains("window_resolution")
+			and archive_menu.get("_settings_values")["window_resolution"] == [1366, 768]
+			and application.get("_session_settings") == world_settings,
+		"World settings lost the rejected draft or hid the error."
+	):
+		return
+	resolution.select(saved_index)
+	resolution.item_selected.emit(saved_index)
+	settings_dialog.get_ok_button().pressed.emit()
+	await process_frame
+	if not _require(not settings_dialog.visible and application.get("_session_settings") == world_settings,
+		"Corrected settings did not close the dialog cleanly."
 	):
 		return
 	var back := InputEventAction.new()
@@ -139,13 +178,12 @@ func _run() -> void:
 		"An invalid runtime setting changed session state or persisted to its profile."
 	):
 		return
-	archive_menu.call(
-		"_on_profile_settings_pressed",
-		profile["profile_id"],
-		profile["profile_name"],
-		profile["revision"],
-		inherited_settings
-	)
+	if not _require(settings_dialog.visible and settings_dialog.dialog_text.contains("window_resolution"),
+		"The profile settings dialog did not show the validation error."
+	):
+		return
+	resolution.select(saved_index)
+	resolution.item_selected.emit(saved_index)
 	master_slider.value = 0.42
 	archive_menu.call("_on_volume_changed", 0.42, "master_volume", master_pair[1])
 	archive_menu.call("_on_settings_confirmed")

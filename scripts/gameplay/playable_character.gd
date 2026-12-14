@@ -1,0 +1,497 @@
+class_name PlayableCharacter
+extends RefCounted
+
+const CREATION_CONFIG_PATH := "res://assets/config/character_creation.json"
+const CONFIG_LOADER := preload("res://scripts/config_loader.gd")
+const IDENTITY_VALIDATOR := preload("res://scripts/character_identity_validator.gd")
+const CHARACTER_CATALOG := preload("res://scripts/character_template_catalog.gd")
+
+const ITEM_CATALOG := {
+	"consumable_hp_small": {
+		"name": "金创药（小）",
+		"category": "consumable",
+		"heal_hp": 80,
+		"heal_mp": 0,
+		"buy_price": 40,
+		"sell_price": 15,
+		"description": "恢复 80 点生命值",
+	},
+	"consumable_mana_ginseng": {
+		"name": "人参",
+		"category": "consumable",
+		"heal_hp": 0,
+		"heal_mp": 60,
+		"buy_price": 50,
+		"sell_price": 20,
+		"description": "恢复 60 点内力值",
+	},
+	"weapon_sword_wood": {
+		"name": "木剑",
+		"category": "equipment",
+		"slot": "weapon",
+		"attack_bonus": 6,
+		"defense_bonus": 0,
+		"buy_price": 100,
+		"sell_price": 35,
+		"description": "新手剑客佩剑，攻击 +6",
+	},
+	"weapon_sword_iron": {
+		"name": "青锋铁剑",
+		"category": "equipment",
+		"slot": "weapon",
+		"attack_bonus": 15,
+		"defense_bonus": 0,
+		"buy_price": 450,
+		"sell_price": 180,
+		"description": "精钢所铸，攻击 +15",
+	},
+	"armor_apprentice_shirt": {
+		"name": "见习短衫",
+		"category": "equipment",
+		"slot": "body",
+		"attack_bonus": 0,
+		"defense_bonus": 4,
+		"buy_price": 80,
+		"sell_price": 25,
+		"description": "门派发放的练功服，防御 +4",
+	},
+	"armor_xuanbo_robe": {
+		"name": "泫勃劲装",
+		"category": "equipment",
+		"slot": "body",
+		"attack_bonus": 0,
+		"defense_bonus": 12,
+		"buy_price": 380,
+		"sell_price": 150,
+		"description": "泫勃派轻甲劲装，防御 +12",
+	},
+	"loot_boar_tusk": {
+		"name": "野猪獠牙",
+		"category": "material",
+		"buy_price": 0,
+		"sell_price": 45,
+		"description": "野猪掉落的材料，可出售给补给商换取银两",
+	},
+	"loot_bamboo_core": {
+		"name": "青竹灵核",
+		"category": "material",
+		"buy_price": 0,
+		"sell_price": 65,
+		"description": "竹林兽掉落的灵核，可出售给补给商换取银两",
+	},
+}
+
+const QIGONG_DEFINITIONS := [
+	{"id": "changhong", "name": "长虹贯日", "effect": "每点 +2 攻击力"},
+	{"id": "hushen", "name": "护身罡气", "effect": "每点 +2 防御力"},
+	{"id": "yihua", "name": "移花接木", "effect": "每点 +15 生命上限"},
+]
+
+var identity: Dictionary = {}
+var class_name_cn: String = "剑客"
+var level: int = 1
+var xp: int = 0
+var xp_to_next: int = 100
+var qigong_points: int = 0
+var qigong: Dictionary = {"changhong": 0, "hushen": 0, "yihua": 0}
+var base_stats: Dictionary = {"max_hp": 133, "max_mp": 118, "max_sp": 100, "attack": 11, "defense": 11}
+var hp: int = 133
+var mp: int = 118
+var sp: int = 100
+var silver: int = 2000
+var equipment: Dictionary = {"weapon": "weapon_sword_wood", "body": "armor_apprentice_shirt"}
+var inventory: Array[Dictionary] = []
+var skill: Dictionary = {
+	"id": "teaching_sword_first",
+	"name": "清风剑法·一式",
+	"mp_cost": 12,
+	"cooldown": 2.5,
+	"damage_multiplier": 1.85,
+	"range": 3.2,
+}
+var quest: Dictionary = {}
+var location: Dictionary = {"map_id": "xuanbo_world", "position": [0.0, 0.0, 12.0], "yaw": 0.0}
+var total_kills: int = 0
+
+
+static func create_new(character_identity: Dictionary) -> Dictionary:
+	var checked := IDENTITY_VALIDATOR.validate(character_identity)
+	if not checked.get("ok", false):
+		return checked
+	var valid_identity: Dictionary = checked["identity"]
+	var class_id: String = valid_identity["class_id"]
+
+	var creation_res := CONFIG_LOADER.read_object(CREATION_CONFIG_PATH)
+	if not creation_res.get("ok", false):
+		return creation_res
+	var classes: Dictionary = creation_res["data"].get("classes", {})
+	if not classes.has(class_id):
+		return {"ok": false, "error": "未知职业：%s" % class_id}
+	var class_info: Dictionary = classes[class_id]
+	var base: Dictionary = class_info.get("base", {})
+
+	var template_res := CHARACTER_CATALOG.resolve(class_id)
+	var weapon_id := "weapon_sword_wood"
+	if template_res.get("ok", false):
+		var tmpl: Dictionary = template_res["template"]
+		var starting_weapon: String = str(tmpl.get("starting_weapon_id", "weapon_sword_wood"))
+		if ITEM_CATALOG.has(starting_weapon):
+			weapon_id = starting_weapon
+
+	var pc := PlayableCharacter.new()
+	pc.identity = valid_identity.duplicate(true)
+	pc.class_name_cn = str(class_info.get("name", "剑客"))
+	pc.base_stats = {
+		"max_hp": int(base.get("max_hp", 133)),
+		"max_mp": int(base.get("max_mana", 118)),
+		"max_sp": int(creation_res["data"].get("max_stamina", 100)),
+		"attack": int(base.get("attack", 11)),
+		"defense": int(base.get("defense", 11)),
+	}
+	pc.equipment = {
+		"weapon": weapon_id,
+		"body": "armor_apprentice_shirt",
+	}
+	var eff := pc.effective_stats()
+	pc.hp = eff["max_hp"]
+	pc.mp = eff["max_mp"]
+	pc.sp = eff["max_sp"]
+	pc.silver = 2000
+	pc.inventory = [
+		{"item_id": "consumable_hp_small", "quantity": 5},
+		{"item_id": "consumable_mana_ginseng", "quantity": 5},
+	]
+	pc.skill = {
+		"id": "teaching_sword_first" if class_id == "sword" else "teaching_%s_first" % class_id,
+		"name": "清风剑法·一式" if class_id == "sword" else "%s初式" % pc.class_name_cn,
+		"mp_cost": 12,
+		"cooldown": 2.5,
+		"damage_multiplier": 1.85,
+		"range": 3.2,
+	}
+	pc.quest = _default_quest()
+	pc.location = {"map_id": "xuanbo_world", "position": [0.0, 0.0, 12.0], "yaw": 0.0}
+	return {"ok": true, "character": pc}
+
+
+static func _default_quest() -> Dictionary:
+	return {
+		"id": "q001_xuanbo_patrol",
+		"title": "泫勃除妖",
+		"description": "前往演武场外击败 3 只野怪（野猪或竹林兽），回报泫勃派弟子曹彬。",
+		"status": "not_started",
+		"kills": 0,
+		"target_kills": 3,
+		"reward_xp": 120,
+		"reward_silver": 500,
+		"reward_item": "weapon_sword_iron",
+	}
+
+
+static func from_profile_record(record: Variant) -> Dictionary:
+	if not record is Dictionary:
+		return {"ok": false, "error": "角色记录必须是对象。"}
+	var checked := IDENTITY_VALIDATOR.validate(record.get("identity"))
+	if not checked.get("ok", false):
+		return checked
+	var state: Variant = record.get("playable_state")
+	if not state is Dictionary:
+		return {"ok": false, "error": "缺少 playable_state。"}
+	var pc := PlayableCharacter.new()
+	pc.identity = checked["identity"].duplicate(true)
+	pc.class_name_cn = str(state.get("class_name_cn", "剑客"))
+	pc.level = maxi(1, int(state.get("level", 1)))
+	pc.xp = maxi(0, int(state.get("xp", 0)))
+	pc.xp_to_next = maxi(100, int(state.get("xp_to_next", 100)))
+	pc.qigong_points = maxi(0, int(state.get("qigong_points", 0)))
+	var saved_qg: Variant = state.get("qigong", {})
+	if saved_qg is Dictionary:
+		pc.qigong = {
+			"changhong": maxi(0, int(saved_qg.get("changhong", 0))),
+			"hushen": maxi(0, int(saved_qg.get("hushen", 0))),
+			"yihua": maxi(0, int(saved_qg.get("yihua", 0))),
+		}
+	var saved_base: Variant = state.get("base_stats", {})
+	if saved_base is Dictionary:
+		pc.base_stats = {
+			"max_hp": maxi(1, int(saved_base.get("max_hp", 133))),
+			"max_mp": maxi(1, int(saved_base.get("max_mp", 118))),
+			"max_sp": maxi(1, int(saved_base.get("max_sp", 100))),
+			"attack": maxi(1, int(saved_base.get("attack", 11))),
+			"defense": maxi(0, int(saved_base.get("defense", 11))),
+		}
+	var saved_equip: Variant = state.get("equipment", {})
+	if saved_equip is Dictionary:
+		pc.equipment = {
+			"weapon": str(saved_equip.get("weapon", "")),
+			"body": str(saved_equip.get("body", "")),
+		}
+	pc.silver = maxi(0, int(state.get("silver", 2000)))
+	pc.inventory = []
+	var saved_inv: Variant = state.get("inventory", [])
+	if saved_inv is Array:
+		for entry: Variant in saved_inv:
+			if entry is Dictionary and ITEM_CATALOG.has(str(entry.get("item_id", ""))):
+				var qty := int(entry.get("quantity", 0))
+				if qty > 0:
+					pc.inventory.append({
+						"item_id": str(entry["item_id"]),
+						"quantity": qty,
+					})
+	var saved_skill: Variant = state.get("skill", {})
+	if saved_skill is Dictionary and not saved_skill.is_empty():
+		pc.skill = saved_skill.duplicate(true)
+	var saved_quest: Variant = state.get("quest", {})
+	if saved_quest is Dictionary and not saved_quest.is_empty():
+		pc.quest = saved_quest.duplicate(true)
+	else:
+		pc.quest = _default_quest()
+	var saved_loc: Variant = state.get("location", {})
+	if saved_loc is Dictionary and saved_loc.get("position") is Array and saved_loc["position"].size() == 3:
+		pc.location = {
+			"map_id": str(saved_loc.get("map_id", "xuanbo_world")),
+			"position": [
+				float(saved_loc["position"][0]),
+				float(saved_loc["position"][1]),
+				float(saved_loc["position"][2]),
+			],
+			"yaw": float(saved_loc.get("yaw", 0.0)),
+		}
+	pc.total_kills = maxi(0, int(state.get("total_kills", 0)))
+	var eff := pc.effective_stats()
+	pc.hp = clampi(int(state.get("hp", eff["max_hp"])), 1, eff["max_hp"])
+	pc.mp = clampi(int(state.get("mp", eff["max_mp"])), 0, eff["max_mp"])
+	pc.sp = clampi(int(state.get("sp", eff["max_sp"])), 0, eff["max_sp"])
+	return {"ok": true, "character": pc}
+
+
+func to_profile_record() -> Dictionary:
+	return {
+		"identity": identity.duplicate(true),
+		"playable_state": {
+			"format_version": 1,
+			"class_name_cn": class_name_cn,
+			"level": level,
+			"xp": xp,
+			"xp_to_next": xp_to_next,
+			"qigong_points": qigong_points,
+			"qigong": qigong.duplicate(true),
+			"base_stats": base_stats.duplicate(true),
+			"hp": hp,
+			"mp": mp,
+			"sp": sp,
+			"silver": silver,
+			"equipment": equipment.duplicate(true),
+			"inventory": inventory.duplicate(true),
+			"skill": skill.duplicate(true),
+			"quest": quest.duplicate(true),
+			"location": location.duplicate(true),
+			"total_kills": total_kills,
+		},
+	}
+
+
+func effective_stats() -> Dictionary:
+	var weapon_id: String = str(equipment.get("weapon", ""))
+	var body_id: String = str(equipment.get("body", ""))
+	var weapon_atk := int(ITEM_CATALOG.get(weapon_id, {}).get("attack_bonus", 0))
+	var body_def := int(ITEM_CATALOG.get(body_id, {}).get("defense_bonus", 0))
+	var max_hp := int(base_stats["max_hp"]) + (level - 1) * 18 + int(qigong.get("yihua", 0)) * 15
+	var max_mp := int(base_stats["max_mp"]) + (level - 1) * 12
+	var max_sp := int(base_stats["max_sp"])
+	var attack := int(base_stats["attack"]) + (level - 1) * 3 + weapon_atk + int(qigong.get("changhong", 0)) * 2
+	var defense := int(base_stats["defense"]) + (level - 1) * 2 + body_def + int(qigong.get("hushen", 0)) * 2
+	return {
+		"max_hp": max_hp,
+		"max_mp": max_mp,
+		"max_sp": max_sp,
+		"attack": attack,
+		"defense": defense,
+	}
+
+
+func grant_xp(amount: int) -> Dictionary:
+	if amount <= 0:
+		return {"leveled_up": false, "levels_gained": 0}
+	xp += amount
+	var levels_gained := 0
+	while xp >= xp_to_next:
+		xp -= xp_to_next
+		level += 1
+		levels_gained += 1
+		qigong_points += 1
+		xp_to_next = level * 100
+	if levels_gained > 0:
+		var eff := effective_stats()
+		hp = eff["max_hp"]
+		mp = eff["max_mp"]
+		sp = eff["max_sp"]
+	return {"leveled_up": levels_gained > 0, "levels_gained": levels_gained}
+
+
+func allocate_qigong(qigong_id: String) -> Dictionary:
+	if not qigong.has(qigong_id):
+		return {"ok": false, "error": "未知气功：%s" % qigong_id}
+	if qigong_points <= 0:
+		return {"ok": false, "error": "可用气功点数不足。"}
+	qigong_points -= 1
+	qigong[qigong_id] = int(qigong[qigong_id]) + 1
+	var eff := effective_stats()
+	hp = mini(hp, eff["max_hp"])
+	return {"ok": true}
+
+
+func add_item(item_id: String, quantity: int = 1) -> Dictionary:
+	if quantity <= 0 or not ITEM_CATALOG.has(item_id):
+		return {"ok": false, "error": "无效物品：%s" % item_id}
+	var item_def: Dictionary = ITEM_CATALOG[item_id]
+	if item_def.get("category") != "equipment":
+		for entry: Dictionary in inventory:
+			if entry["item_id"] == item_id:
+				entry["quantity"] = int(entry["quantity"]) + quantity
+				return {"ok": true}
+		inventory.append({"item_id": item_id, "quantity": quantity})
+		return {"ok": true}
+	for _i: int in range(quantity):
+		inventory.append({"item_id": item_id, "quantity": 1})
+	return {"ok": true}
+
+
+func get_item_quantity(item_id: String) -> int:
+	var total := 0
+	for entry: Dictionary in inventory:
+		if entry["item_id"] == item_id:
+			total += int(entry["quantity"])
+	return total
+
+
+func remove_item(item_id: String, quantity: int = 1) -> bool:
+	if quantity <= 0 or get_item_quantity(item_id) < quantity:
+		return false
+	var remaining := quantity
+	for index: int in range(inventory.size() - 1, -1, -1):
+		if inventory[index]["item_id"] != item_id:
+			continue
+		var stack_qty := int(inventory[index]["quantity"])
+		if stack_qty <= remaining:
+			remaining -= stack_qty
+			inventory.remove_at(index)
+		else:
+			inventory[index]["quantity"] = stack_qty - remaining
+			remaining = 0
+		if remaining == 0:
+			break
+	return true
+
+
+func use_consumable(item_id: String) -> Dictionary:
+	if not ITEM_CATALOG.has(item_id):
+		return {"ok": false, "error": "未知物品。"}
+	var item_def: Dictionary = ITEM_CATALOG[item_id]
+	if item_def.get("category") != "consumable":
+		return {"ok": false, "error": "该物品不可直接使用。"}
+	if get_item_quantity(item_id) <= 0:
+		return {"ok": false, "error": "背包中没有 %s。" % item_def["name"]}
+	var eff := effective_stats()
+	var heal_hp := int(item_def.get("heal_hp", 0))
+	var heal_mp := int(item_def.get("heal_mp", 0))
+	if heal_hp > 0 and hp >= eff["max_hp"] and heal_mp == 0:
+		return {"ok": false, "error": "生命值已满。"}
+	if heal_mp > 0 and mp >= eff["max_mp"] and heal_hp == 0:
+		return {"ok": false, "error": "内力值已满。"}
+	remove_item(item_id, 1)
+	hp = mini(eff["max_hp"], hp + heal_hp)
+	mp = mini(eff["max_mp"], mp + heal_mp)
+	return {"ok": true, "item_name": item_def["name"], "heal_hp": heal_hp, "heal_mp": heal_mp}
+
+
+func equip_from_inventory(inventory_index: int) -> Dictionary:
+	if inventory_index < 0 or inventory_index >= inventory.size():
+		return {"ok": false, "error": "背包索引无效。"}
+	var entry: Dictionary = inventory[inventory_index]
+	var item_id: String = entry["item_id"]
+	var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
+	if item_def.get("category") != "equipment":
+		return {"ok": false, "error": "该物品不是装备。"}
+	var slot: String = str(item_def.get("slot", ""))
+	if slot.is_empty():
+		return {"ok": false, "error": "装备槽位无效。"}
+	var previous_id: String = str(equipment.get(slot, ""))
+	inventory.remove_at(inventory_index)
+	if not previous_id.is_empty() and ITEM_CATALOG.has(previous_id):
+		inventory.append({"item_id": previous_id, "quantity": 1})
+	equipment[slot] = item_id
+	var eff := effective_stats()
+	hp = mini(hp, eff["max_hp"])
+	mp = mini(mp, eff["max_mp"])
+	return {"ok": true, "equipped": item_def["name"]}
+
+
+func buy_item(item_id: String, quantity: int = 1) -> Dictionary:
+	if quantity <= 0 or not ITEM_CATALOG.has(item_id):
+		return {"ok": false, "error": "商品不存在。"}
+	var item_def: Dictionary = ITEM_CATALOG[item_id]
+	var unit_price := int(item_def.get("buy_price", 0))
+	if unit_price <= 0:
+		return {"ok": false, "error": "该物品不可购买。"}
+	var total_cost := unit_price * quantity
+	if silver < total_cost:
+		return {"ok": false, "error": "银两不足（需要 %d 两）。" % total_cost}
+	silver -= total_cost
+	add_item(item_id, quantity)
+	return {"ok": true, "item_name": item_def["name"], "cost": total_cost}
+
+
+func sell_item(inventory_index: int) -> Dictionary:
+	if inventory_index < 0 or inventory_index >= inventory.size():
+		return {"ok": false, "error": "背包索引无效。"}
+	var entry: Dictionary = inventory[inventory_index]
+	var item_id: String = entry["item_id"]
+	var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
+	var sell_price := int(item_def.get("sell_price", 0))
+	if sell_price <= 0:
+		return {"ok": false, "error": "该物品不可出售。"}
+	if int(entry["quantity"]) > 1:
+		entry["quantity"] = int(entry["quantity"]) - 1
+	else:
+		inventory.remove_at(inventory_index)
+	silver += sell_price
+	return {"ok": true, "item_name": item_def["name"], "earned": sell_price}
+
+
+func accept_quest() -> Dictionary:
+	if quest.get("status") != "not_started":
+		return {"ok": false, "error": "当前任务已接取或已完成。"}
+	quest["status"] = "in_progress"
+	quest["kills"] = 0
+	return {"ok": true}
+
+
+func record_monster_kill() -> Dictionary:
+	total_kills += 1
+	if quest.get("status") == "in_progress":
+		quest["kills"] = mini(int(quest["target_kills"]), int(quest["kills"]) + 1)
+		if int(quest["kills"]) >= int(quest["target_kills"]):
+			quest["status"] = "completed"
+			return {"quest_completed": true}
+	return {"quest_completed": false}
+
+
+func turn_in_quest() -> Dictionary:
+	if quest.get("status") != "completed":
+		return {"ok": false, "error": "任务尚未达成目标。"}
+	quest["status"] = "rewarded"
+	var reward_silver := int(quest.get("reward_silver", 0))
+	var reward_xp := int(quest.get("reward_xp", 0))
+	var reward_item: String = str(quest.get("reward_item", ""))
+	silver += reward_silver
+	var level_result := grant_xp(reward_xp)
+	if not reward_item.is_empty():
+		add_item(reward_item, 1)
+	return {
+		"ok": true,
+		"silver": reward_silver,
+		"xp": reward_xp,
+		"reward_item": reward_item,
+		"leveled_up": level_result["leveled_up"],
+	}
