@@ -152,8 +152,8 @@ func _initialize() -> void:
 		return
 	var resource_manifest: Dictionary = resource_json.data
 	if not _require(
-		resource_manifest["resources"].size() == 21,
-		"Formal resource manifest does not enumerate all 21 runtime assets."
+		resource_manifest["resources"].size() == 25,
+		"Formal resource manifest does not enumerate all 25 runtime assets."
 	):
 		return
 	var malformed_manifest: Dictionary = resource_manifest.duplicate(true)
@@ -245,6 +245,10 @@ func _check_rules() -> bool:
 		and paths.has("res://assets/config/empty_profile.json")
 		and paths.has("res://assets/config/settings.json")
 		and paths.has("res://assets/shaders/training_yard_ground.gdshader")
+		and paths.has("res://assets/shaders/dusk_sky.gdshader")
+		and paths.has("res://assets/images/cloud_sea.png")
+		and paths.has("res://assets/images/xuanbo_dusk.png")
+		and paths.has("res://assets/images/dusk_panorama.png")
 		and paths.has("res://scripts/character_creation_grants.gd")
 		and paths.has("res://scripts/gameplay/xuanbo_city.gd") and paths.has("res://scenes/main.tscn")
 		and RULES.decode(JSON.stringify(payload))["ok"] and RULES.check_editor_files(payload).is_empty(),

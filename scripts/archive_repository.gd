@@ -834,17 +834,23 @@ func _validate_profile(profile: Dictionary, file_name: String) -> Dictionary:
 		return _failure("档案不符合正式schema：必须包含完整的75个字段。")
 	var defaults: Dictionary = _template["data"]
 	var has_characters: bool = profile.get("characters") is Array and not profile["characters"].is_empty()
+	var has_deleted_playable: bool = (
+		profile.get("character_deletion_events") is Array
+		and not profile["character_deletion_events"].is_empty()
+		and profile.get("character_creation_events") is Array
+		and not profile["character_creation_events"].is_empty()
+	)
 	var is_legacy_journey: bool = (
 		has_characters
 		and profile["characters"][0] is Dictionary
 		and profile["characters"][0].has("local_journey")
 	)
-	var is_playable: bool = has_characters and not is_legacy_journey
+	var is_playable: bool = (has_characters or has_deleted_playable) and not is_legacy_journey
 	for field: String in defaults:
 		if not profile.has(field):
 			return _failure("档案不符合正式schema：缺少 %s" % field)
-		if field == "revision" or (has_characters and field in [
-			"selected_character_id", "characters", "character_creation_events", "settlement_next_id",
+		if field == "revision" or ((has_characters or has_deleted_playable) and field in [
+			"selected_character_id", "characters", "character_creation_events", "character_deletion_events", "settlement_next_id",
 		]):
 			continue
 		var value: Variant = profile[field]
@@ -975,12 +981,17 @@ func _inspect_playable_characters(profile: Dictionary) -> Dictionary:
 	if (
 		characters.size() > 6
 		or not events is Array
-		or events.size() != characters.size()
+		or events.size() < characters.size()
 		or not profile["settlement_next_id"] is int
-		or profile["settlement_next_id"] < characters.size()
-		or not profile["selected_character_id"] is String
+		or profile["settlement_next_id"] < events.size()
 	):
 		return _failure("角色档案数据或创建记录无效。")
+	if characters.is_empty():
+		if profile["selected_character_id"] != null:
+			return _failure("空角色列表的 selected_character_id 必须为 null。")
+		return {"ok": true, "selection": {}}
+	if not profile["selected_character_id"] is String:
+		return _failure("角色档案缺少 selected_character_id。")
 	var by_id := {}
 	for character: Variant in characters:
 		var parsed := PLAYABLE_CHARACTER.from_profile_record(character)
@@ -1008,7 +1019,7 @@ func create_playable_character(
 	expected_profile_revision: int,
 	raw_name: String,
 	class_id: String,
-	body_type: String = "male_standard"
+	body_type: String = "male"
 ) -> Dictionary:
 	if not _is_profile_id(profile_id):
 		return _failure("档案ID无效。")
@@ -1107,25 +1118,33 @@ func _commit_playable_character(
 	if existing_characters.size() >= 6:
 		return _failure("该档案角色数量已达上限（6 个）。")
 
-	var request_id := "req_%s_%d" % [target["profile_id"].substr(8, 8), int(candidate["settlement_next_id"])]
+	var name_res: Dictionary = UNICODE_NORMALIZER.normalize_character_name(raw_name)
+	if not name_res.get("ok", false):
+		return _failure("角色姓名无效：%s" % name_res.get("error", "unknown"))
+	var normalized_name: String = name_res["character_name"]
+	var command_id := Crypto.new().generate_random_bytes(16).hex_encode()
 	var command := {
-		"request_id": request_id,
+		"command_id": command_id,
 		"expected_profile_revision": expected_profile_revision,
-		"name": raw_name,
+		"name": normalized_name,
 		"class_id": class_id,
 		"appearance": {
 			"body_type": body_type,
-			"hair_style": "hair_01",
-			"hair_color": "ink_black",
-			"skin_tone": "ivory",
+			"skin_tone_id": "ivory",
+			"hairstyle_id": "high_knot",
+			"outfit_palette_id": "indigo",
 		},
 	}
 	var alloc := CREATION.allocation_candidate(command, target["profile_id"], int(candidate["settlement_next_id"]))
 	if not alloc.get("ok", false):
 		return _failure("角色参数无效：%s" % alloc.get("error", "unknown"))
 	var seed_bytes := Crypto.new().generate_random_bytes(32)
-	var random_state := RANDOM_STREAM.new_state(seed_bytes)
-	var created_at := int(Time.get_unix_time_from_system())
+	var random_state := {
+		"algorithm": RANDOM_STREAM.ALGORITHM,
+		"seed_hex": seed_bytes.hex_encode(),
+		"next_block": 0,
+	}
+	var created_at := Time.get_datetime_string_from_system(true) + "Z"
 	var id_res := CREATION.initial_identity(
 		command,
 		target["profile_id"],
@@ -1297,6 +1316,147 @@ func _commit_playable_character_save(
 			"recovered": not publish_result.get("ok", false),
 		}
 	return _failure("保存进度失败：%s" % publish_result.get("error", "正式档案保持原值"))
+
+
+func select_playable_character(
+	profile_id: String,
+	expected_profile_revision: int,
+	character_id: String
+) -> Dictionary:
+	return _mutate_playable_profile(
+		profile_id,
+		expected_profile_revision,
+		"切换角色",
+		func(candidate: Dictionary) -> Dictionary:
+			var found := false
+			for ch: Variant in candidate.get("characters", []):
+				if ch is Dictionary and ch.get("identity", {}).get("character_id") == character_id:
+					found = true
+					break
+			if not found:
+				return _failure("未找到要切换的角色。")
+			candidate["selected_character_id"] = character_id
+			return {"ok": true}
+	)
+
+
+func delete_playable_character(
+	profile_id: String,
+	expected_profile_revision: int,
+	character_id: String
+) -> Dictionary:
+	return _mutate_playable_profile(
+		profile_id,
+		expected_profile_revision,
+		"删除角色",
+		func(candidate: Dictionary) -> Dictionary:
+			var chars: Array = candidate.get("characters", [])
+			var removed_idx := -1
+			for i: int in range(chars.size()):
+				if chars[i] is Dictionary and chars[i].get("identity", {}).get("character_id") == character_id:
+					removed_idx = i
+					break
+			if removed_idx == -1:
+				return _failure("未找到要删除的角色。")
+			chars.remove_at(removed_idx)
+			candidate["character_deletion_events"].append({
+				"character_id": character_id,
+				"deleted_at_utc": Time.get_datetime_string_from_system(true) + "Z",
+			})
+			if candidate.get("selected_character_id") == character_id:
+				candidate["selected_character_id"] = (
+					chars[0]["identity"]["character_id"] if not chars.is_empty() else null
+				)
+			return {"ok": true}
+	)
+
+
+func _mutate_playable_profile(
+	profile_id: String,
+	expected_profile_revision: int,
+	action_label: String,
+	mutator: Callable
+) -> Dictionary:
+	if not _is_profile_id(profile_id):
+		return _failure("档案ID无效。")
+	if expected_profile_revision < 1 or expected_profile_revision >= 9007199254740991:
+		return _failure("档案修订无效。")
+	var directory_error: String = _ensure_profiles_directory()
+	if not directory_error.is_empty():
+		return _failure(directory_error)
+	var directory_lease: Variant = ARCHIVE_FILE_LEASE.new()
+	var lock_result: Dictionary = directory_lease.try_acquire(_profiles_directory)
+	if not lock_result.get("ok", false):
+		return _failure("无法%s：%s" % [action_label, lock_result.get("error", "unknown")])
+	var result := _mutate_playable_profile_with_lease(
+		directory_lease, profile_id, expected_profile_revision, action_label, mutator
+	)
+	if not directory_lease.release():
+		var release_error: String = directory_lease.get_last_error()
+		if result.get("ok", false):
+			result["warning"] = "%s已提交，但目录租约释放失败：%s" % [action_label, release_error]
+		else:
+			result["error"] = "%s；目录租约释放失败：%s" % [result.get("error", "%s失败" % action_label), release_error]
+	return result
+
+
+func _mutate_playable_profile_with_lease(
+	directory_lease: Variant,
+	profile_id: String,
+	expected_profile_revision: int,
+	action_label: String,
+	mutator: Callable
+) -> Dictionary:
+	var catalog: Dictionary = _scan_profiles(directory_lease)
+	if not catalog.get("ok", false):
+		return catalog
+	var target: Dictionary = {}
+	for profile: Dictionary in catalog.get("profiles", []):
+		if profile["profile_id"] == profile_id:
+			target = profile
+	if target.is_empty():
+		return _failure("未找到目标档案。")
+	var profile_lease: Variant = ARCHIVE_FILE_LEASE.new()
+	var profile_lock: Dictionary = profile_lease.try_acquire(_profiles_directory, profile_id)
+	if not profile_lock.get("ok", false):
+		profile_lease.release()
+		return _failure("无法取得档案租约：%s" % profile_lock.get("error", "unknown"))
+	var latest: Dictionary = _read_published_candidate(directory_lease, target["file_name"])
+	var result: Dictionary = {}
+	if not latest.get("ok", false):
+		result = latest
+	elif latest["read_only"]:
+		result = _failure("旧版角色档案只读，无法%s。" % action_label)
+	elif latest["profile_id"] != target["profile_id"] or int(latest["revision"]) != expected_profile_revision:
+		result = _failure("档案修订已过期，请刷新后重试。")
+	else:
+		var candidate: Dictionary = latest["data"].duplicate(true)
+		var mutate_res: Dictionary = mutator.call(candidate)
+		if not mutate_res.get("ok", false):
+			result = mutate_res
+		else:
+			candidate["revision"] = expected_profile_revision + 1
+			var validation := _validate_profile(candidate, target["file_name"])
+			if not validation.get("ok", false):
+				result = _failure("%s后档案校验失败：%s" % [action_label, validation.get("error", "unknown")])
+			else:
+				var serialized: PackedByteArray = (JSON.stringify(candidate, "\t", true, true) + "\n").to_utf8_buffer()
+				var temporary_name := ".%s.mutate.tmp" % target["profile_id"]
+				var publish_result: Dictionary = directory_lease.publish_bytes(
+					_profiles_directory, temporary_name, target["file_name"], serialized, true
+				)
+				var published := _read_published_candidate(directory_lease, target["file_name"])
+				if published.get("ok", false) and published.get("bytes") == serialized:
+					result = {"ok": true, "profile": published, "recovered": not publish_result.get("ok", false)}
+				else:
+					result = _failure("%s失败：%s" % [action_label, publish_result.get("error", "正式档案保持原值")])
+	if not profile_lease.release():
+		var release_error: String = profile_lease.get_last_error()
+		if result.get("ok", false):
+			result["warning"] = "%s已提交，但档案租约释放失败：%s" % [action_label, release_error]
+		else:
+			result["error"] = "%s；档案租约释放失败：%s" % [result.get("error", "%s失败" % action_label), release_error]
+	return result
 
 
 static func _legacy_integer(value: Variant, expected: int) -> bool:

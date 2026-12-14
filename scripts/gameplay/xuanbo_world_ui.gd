@@ -1,0 +1,750 @@
+class_name XuanboWorldUI
+extends CanvasLayer
+
+signal panel_action_requested(action_id: String)
+signal save_requested
+signal settings_requested
+signal exit_requested
+signal qigong_allocate_requested(qigong_id: String)
+signal item_use_requested(item_id: String)
+signal item_equip_requested(inventory_index: int)
+signal quest_accept_requested
+signal quest_turn_in_requested
+signal shop_buy_requested(item_id: String)
+signal shop_sell_requested(inventory_index: int)
+signal enhance_requested(slot: String)
+signal return_to_town_requested
+signal advance_rank_requested
+signal warehouse_deposit_silver_requested(amount: int)
+signal warehouse_withdraw_silver_requested(amount: int)
+signal warehouse_deposit_item_requested(inventory_index: int)
+signal warehouse_withdraw_item_requested(warehouse_index: int)
+signal hotbar_action_requested(action_id: String)
+signal bounty_accept_requested
+signal bounty_turn_in_requested
+
+const UI := preload("res://scripts/dusk_theme.gd")
+const COLOR_TEXT := UI.TEXT
+const COLOR_MUTED := UI.MUTED
+const COLOR_ACCENT := UI.GOLD
+const COLOR_HEALTH := Color("#cf755e")
+const COLOR_MANA := Color("#5b8fc7")
+const COLOR_XP := Color("#d9b45b")
+const COLOR_PANEL := UI.PANEL
+
+var _theme: Theme
+var _player_name_label: Label
+var _hp_bar: ProgressBar
+var _hp_label: Label
+var _mp_bar: ProgressBar
+var _mp_label: Label
+var _xp_bar: ProgressBar
+var _xp_label: Label
+var _silver_label: Label
+var _zone_label: Label
+var _target_panel: PanelContainer
+var _target_name_label: Label
+var _target_bar: ProgressBar
+var _quest_tracker_label: Label
+var _skill_slot_label: Button
+var _skill_2_slot_label: Button
+var _potion_hp_label: Button
+var _potion_mp_label: Button
+var _toast_label: Label
+var _toast_timer: float = 0.0
+var _log_label: RichTextLabel
+var _log_lines: Array[String] = []
+
+var _panel: PanelContainer
+var _panel_title: Label
+var _panel_scroll: ScrollContainer
+var _panel_body: VBoxContainer
+var _current_panel_id: String = ""
+
+
+func _ready() -> void:
+	_theme = UI.make(15)
+	_build_hud()
+	_build_modal_panel()
+
+
+func _process(delta: float) -> void:
+	if _toast_timer > 0.0:
+		_toast_timer = maxf(0.0, _toast_timer - delta)
+		if _toast_timer == 0.0 and _toast_label != null:
+			_toast_label.visible = false
+
+
+func is_panel_open() -> bool:
+	return _panel != null and _panel.visible
+
+
+func close_panel() -> void:
+	if _panel != null:
+		_panel.visible = false
+	_current_panel_id = ""
+
+
+func get_current_panel_id() -> String:
+	return _current_panel_id if is_panel_open() else ""
+
+
+func show_toast(message: String, duration: float = 2.6) -> void:
+	if _toast_label == null:
+		return
+	_toast_label.text = message
+	_toast_label.visible = true
+	_toast_timer = duration
+
+
+func add_log(message: String) -> void:
+	_log_lines.append(message)
+	if _log_lines.size() > 6:
+		_log_lines.remove_at(0)
+	if _log_label != null:
+		_log_label.text = "\n".join(_log_lines)
+
+
+func update_hud(
+	pc: PlayableCharacter,
+	zone_text: String,
+	skill_cd: float,
+	target_info: Dictionary,
+	skill_2_cd: float = 0.0
+) -> void:
+	var eff := pc.effective_stats()
+	var rank_tag := "一转·" if pc.rank >= 1 else ""
+	_player_name_label.text = "%s · %s%s Lv.%d" % [
+		pc.identity.get("name", "剑客"),
+		rank_tag,
+		pc.class_name_cn,
+		pc.level,
+	]
+	_hp_bar.max_value = eff["max_hp"]
+	_hp_bar.value = pc.hp
+	_hp_label.text = "生命 %d / %d" % [pc.hp, eff["max_hp"]]
+	_mp_bar.max_value = eff["max_mp"]
+	_mp_bar.value = pc.mp
+	_mp_label.text = "内力 %d / %d" % [pc.mp, eff["max_mp"]]
+	_xp_bar.max_value = pc.xp_to_next
+	_xp_bar.value = pc.xp
+	_xp_label.text = "经验 %d / %d" % [pc.xp, pc.xp_to_next]
+	var qg_hint := "  |  气功点 %d" % pc.qigong_points if pc.qigong_points > 0 else ""
+	_silver_label.text = "银两 %d%s" % [pc.silver, qg_hint]
+	_zone_label.text = zone_text
+
+	var q_status: String = str(pc.quest.get("status", "not_started"))
+	if q_status == "not_started":
+		_quest_tracker_label.text = "任务：与曹彬对话接取 [泫勃除妖]"
+	elif q_status == "in_progress":
+		_quest_tracker_label.text = "任务：泫勃除妖 (%d / %d)" % [
+			int(pc.quest.get("kills", 0)),
+			int(pc.quest.get("target_kills", 3)),
+		]
+	elif q_status == "completed":
+		_quest_tracker_label.text = "任务：泫勃除妖 (已完成，回报曹彬)"
+	elif pc.rank >= 1:
+		var b_status: String = str(pc.bounty_quest.get("status", "not_started"))
+		if b_status == "in_progress":
+			_quest_tracker_label.text = "悬赏：击败山狼头领 (%d / 1)" % int(pc.bounty_quest.get("kills", 0))
+		elif b_status == "completed":
+			_quest_tracker_label.text = "悬赏：山狼悬赏 (已完成，回报曹彬)"
+		else:
+			_quest_tracker_label.text = "悬赏：可在曹彬处接取 [山狼悬赏]"
+	else:
+		_quest_tracker_label.text = "任务：泫勃除妖 (已领奖，可一转)"
+
+	var hp_qty := pc.get_item_quantity("consumable_hp_small")
+	var mp_qty := pc.get_item_quantity("consumable_mana_ginseng")
+	_potion_hp_label.text = "1 金创药(%d)" % hp_qty
+	_potion_mp_label.text = "2 人参(%d)" % mp_qty
+	if skill_cd > 0.05:
+		_skill_slot_label.text = "Q %s (%.1fs)" % [pc.skill.get("name", "武功"), skill_cd]
+	else:
+		_skill_slot_label.text = "Q %s" % pc.skill.get("name", "武功")
+	if pc.skill_2.is_empty():
+		_skill_2_slot_label.text = "R 未解锁(一转)"
+	elif skill_2_cd > 0.05:
+		_skill_2_slot_label.text = "R %s (%.1fs)" % [pc.skill_2.get("name", "二式"), skill_2_cd]
+	else:
+		_skill_2_slot_label.text = "R %s" % pc.skill_2.get("name", "二式")
+
+	if target_info.is_empty():
+		_target_panel.visible = false
+	else:
+		_target_panel.visible = true
+		_target_name_label.text = "%s  (%d / %d)" % [
+			target_info.get("name", "目标"),
+			int(target_info.get("hp", 0)),
+			int(target_info.get("max_hp", 1)),
+		]
+		_target_bar.max_value = int(target_info.get("max_hp", 1))
+		_target_bar.value = int(target_info.get("hp", 0))
+
+
+func open_panel(panel_id: String, pc: PlayableCharacter) -> void:
+	if is_panel_open() and _current_panel_id == panel_id:
+		close_panel()
+		return
+	_current_panel_id = panel_id
+	_clear_panel_body()
+	match panel_id:
+		"character":
+			_render_character_panel(pc)
+		"inventory":
+			_render_inventory_panel(pc)
+		"skills":
+			_render_skills_panel(pc)
+		"quests":
+			_render_quests_panel(pc)
+		"npc_quest":
+			_render_npc_quest_panel(pc)
+		"shop":
+			_render_shop_panel(pc)
+		"blacksmith":
+			_render_blacksmith_panel(pc)
+		"map":
+			_render_map_panel(pc)
+		"warehouse":
+			_render_warehouse_panel(pc)
+		_:
+			close_panel()
+			return
+	_panel.visible = true
+
+
+func refresh_open_panel(pc: PlayableCharacter) -> void:
+	if not is_panel_open():
+		return
+	var panel_id := _current_panel_id
+	_current_panel_id = ""
+	open_panel(panel_id, pc)
+
+
+func _build_hud() -> void:
+	var root_ctrl := Control.new()
+	root_ctrl.name = "UIRoot"
+	root_ctrl.theme = _theme
+	root_ctrl.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root_ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(root_ctrl)
+
+	# Top-left Player Vitals
+	var status_panel := _make_panel(Vector2(20, 18), Vector2(300, 148))
+	status_panel.name = "PlayerStatusPanel"
+	root_ctrl.add_child(status_panel)
+	var status_box := VBoxContainer.new()
+	status_box.add_theme_constant_override("separation", 4)
+	status_panel.add_child(status_box)
+	_player_name_label = _make_label("剑客 Lv.1", 17, COLOR_TEXT)
+	status_box.add_child(_player_name_label)
+	var hp_pair := _make_bar(COLOR_HEALTH)
+	_hp_bar = hp_pair[0]
+	_hp_label = hp_pair[1]
+	status_box.add_child(_hp_label)
+	status_box.add_child(_hp_bar)
+	var mp_pair := _make_bar(COLOR_MANA)
+	_mp_bar = mp_pair[0]
+	_mp_label = mp_pair[1]
+	status_box.add_child(_mp_label)
+	status_box.add_child(_mp_bar)
+	var xp_pair := _make_bar(COLOR_XP)
+	_xp_bar = xp_pair[0]
+	_xp_label = xp_pair[1]
+	status_box.add_child(_xp_label)
+	status_box.add_child(_xp_bar)
+	_silver_label = _make_label("银两 2000", 14, COLOR_ACCENT)
+	status_box.add_child(_silver_label)
+
+	# Top-center Zone + Target
+	var top_center := VBoxContainer.new()
+	top_center.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	top_center.position = Vector2(-160, 16)
+	top_center.custom_minimum_size = Vector2(320, 0)
+	top_center.add_theme_constant_override("separation", 6)
+	top_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_ctrl.add_child(top_center)
+	_zone_label = _make_label("泫勃派 · 城区安全区", 20, COLOR_TEXT)
+	_zone_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_zone_label.add_theme_color_override("font_outline_color", COLOR_PANEL)
+	_zone_label.add_theme_constant_override("outline_size", 6)
+	top_center.add_child(_zone_label)
+
+	_target_panel = _make_panel(Vector2.ZERO, Vector2(320, 56))
+	_target_panel.visible = false
+	top_center.add_child(_target_panel)
+	var target_box := VBoxContainer.new()
+	target_box.add_theme_constant_override("separation", 4)
+	_target_panel.add_child(target_box)
+	_target_name_label = _make_label("目标", 15, COLOR_TEXT)
+	target_box.add_child(_target_name_label)
+	var t_pair := _make_bar(COLOR_HEALTH)
+	_target_bar = t_pair[0]
+	(t_pair[1] as Label).free()
+	target_box.add_child(_target_bar)
+
+	# Top-right Quest Tracker & System Actions
+	var top_right := _make_panel(Vector2(-320, 18), Vector2(300, 96))
+	top_right.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	top_right.position = Vector2(-320, 18)
+	root_ctrl.add_child(top_right)
+	var right_box := VBoxContainer.new()
+	right_box.add_theme_constant_override("separation", 6)
+	top_right.add_child(right_box)
+	_quest_tracker_label = _make_label("任务追踪", 14, COLOR_ACCENT)
+	_quest_tracker_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	right_box.add_child(_quest_tracker_label)
+	var sys_row := HBoxContainer.new()
+	sys_row.add_theme_constant_override("separation", 6)
+	right_box.add_child(sys_row)
+	var save_btn := _make_button("保存", func(): save_requested.emit())
+	save_btn.name = "SaveProgressButton"
+	sys_row.add_child(save_btn)
+	sys_row.add_child(_make_button("设置", func(): settings_requested.emit()))
+	sys_row.add_child(_make_button("返回", func(): exit_requested.emit()))
+
+	# Bottom-left Log
+	var log_panel := _make_panel(Vector2(20, -158), Vector2(292, 140))
+	log_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	log_panel.position = Vector2(20, -158)
+	root_ctrl.add_child(log_panel)
+	_log_label = RichTextLabel.new()
+	_log_label.bbcode_enabled = false
+	_log_label.scroll_following = true
+	_log_label.add_theme_color_override("default_color", COLOR_MUTED)
+	_log_label.add_theme_font_size_override("normal_font_size", 14)
+	log_panel.add_child(_log_label)
+
+	# Bottom-center Hotbar + Quick Menus
+	var bottom_box := VBoxContainer.new()
+	bottom_box.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	bottom_box.position = Vector2(-310, -106)
+	bottom_box.custom_minimum_size = Vector2(620, 92)
+	bottom_box.add_theme_constant_override("separation", 6)
+	root_ctrl.add_child(bottom_box)
+
+	var menu_row := HBoxContainer.new()
+	menu_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	menu_row.add_theme_constant_override("separation", 8)
+	bottom_box.add_child(menu_row)
+	for entry in [
+		["C 角色", "character"],
+		["B 背包", "inventory"],
+		["K 武学", "skills"],
+		["T 任务", "quests"],
+		["M 地图", "map"],
+		["补给商", "shop"],
+		["铁匠铺", "blacksmith"],
+		["仓库", "warehouse"],
+	]:
+		menu_row.add_child(_make_button(entry[0], func(): panel_action_requested.emit(entry[1])))
+
+	var hotbar := _make_panel(Vector2.ZERO, Vector2(620, 46))
+	bottom_box.add_child(hotbar)
+	var hotbar_row := HBoxContainer.new()
+	hotbar_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	hotbar_row.add_theme_constant_override("separation", 6)
+	hotbar.add_child(hotbar_row)
+	_potion_hp_label = _make_button("1 金创药(5)", func(): hotbar_action_requested.emit("hp_potion"))
+	_potion_mp_label = _make_button("2 人参(5)", func(): hotbar_action_requested.emit("mp_potion"))
+	_skill_slot_label = _make_button("Q 清风剑法", func(): hotbar_action_requested.emit("skill_1"))
+	_skill_2_slot_label = _make_button("R 未解锁", func(): hotbar_action_requested.emit("skill_2"))
+	hotbar_row.add_child(_potion_hp_label)
+	hotbar_row.add_child(_potion_mp_label)
+	hotbar_row.add_child(_skill_slot_label)
+	hotbar_row.add_child(_skill_2_slot_label)
+	hotbar_row.add_child(_make_button("J 普攻", func(): hotbar_action_requested.emit("normal_attack")))
+	hotbar_row.add_child(_make_button("F 交互", func(): hotbar_action_requested.emit("interact")))
+	hotbar_row.add_child(_make_button("Space 闪避", func(): hotbar_action_requested.emit("dodge")))
+
+	# Toast Banner
+	_toast_label = _make_label("", 18, COLOR_ACCENT)
+	_toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_toast_label.position = Vector2(-240, 128)
+	_toast_label.custom_minimum_size = Vector2(480, 32)
+	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast_label.visible = false
+	root_ctrl.add_child(_toast_label)
+
+
+func _build_modal_panel() -> void:
+	_panel = _make_panel(Vector2.ZERO, Vector2(560, 440))
+	_panel.name = "WorldModalPanel"
+	_panel.theme = _theme
+	_panel.size = Vector2(560, 440)
+	_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_KEEP_SIZE)
+	_panel.visible = false
+	add_child(_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	_panel.add_child(vbox)
+
+	var header := HBoxContainer.new()
+	vbox.add_child(header)
+	_panel_title = _make_label("面板", 20, COLOR_TEXT)
+	_panel_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(_panel_title)
+	header.add_child(_make_button("关闭", close_panel))
+
+	_panel_scroll = ScrollContainer.new()
+	_panel_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_panel_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(_panel_scroll)
+
+	_panel_body = VBoxContainer.new()
+	_panel_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_panel_body.add_theme_constant_override("separation", 8)
+	_panel_scroll.add_child(_panel_body)
+
+
+func _clear_panel_body() -> void:
+	for child: Node in _panel_body.get_children():
+		child.queue_free()
+
+
+func _render_character_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "角色属性与气功"
+	var eff := pc.effective_stats()
+	var weapon_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("weapon", ""), {}).get("name", "无"))
+	var body_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("body", ""), {}).get("name", "无"))
+	_panel_body.add_child(_make_label(
+		"%s  ·  %s  ·  Lv.%d\n生命：%d / %d    内力：%d / %d\n攻击：%d    防御：%d\n已装备武器：%s\n已装备防具：%s\n可用气功点：%d" % [
+			pc.identity.get("name", ""),
+			pc.class_name_cn,
+			pc.level,
+			pc.hp, eff["max_hp"],
+			pc.mp, eff["max_mp"],
+			eff["attack"], eff["defense"],
+			weapon_name,
+			body_name,
+			pc.qigong_points,
+		],
+		15,
+		COLOR_TEXT
+	))
+	for qg: Dictionary in PlayableCharacter.QIGONG_DEFINITIONS:
+		var qg_id: String = qg["id"]
+		var rank: int = int(pc.qigong.get(qg_id, 0))
+		var row := HBoxContainer.new()
+		_panel_body.add_child(row)
+		var lbl := _make_label("%s (Lv.%d) — %s" % [qg["name"], rank, qg["effect"]], 14, COLOR_MUTED)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(lbl)
+		var btn := _make_button("加点 +1", func(): qigong_allocate_requested.emit(qg_id))
+		btn.disabled = pc.qigong_points <= 0
+		row.add_child(btn)
+
+
+func _render_inventory_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "背包与装备（银两：%d）" % pc.silver
+	var weapon_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("weapon", ""), {}).get("name", "无"))
+	var body_name: String = str(PlayableCharacter.ITEM_CATALOG.get(pc.equipment.get("body", ""), {}).get("name", "无"))
+	_panel_body.add_child(_make_label("当前穿戴：武器 [%s]  |  防具 [%s]" % [weapon_name, body_name], 14, COLOR_ACCENT))
+	if pc.inventory.is_empty():
+		_panel_body.add_child(_make_label("背包空空如也。", 14, COLOR_MUTED))
+		return
+	for idx: int in range(pc.inventory.size()):
+		var entry: Dictionary = pc.inventory[idx]
+		var item_id: String = entry["item_id"]
+		var item_def: Dictionary = PlayableCharacter.ITEM_CATALOG.get(item_id, {})
+		var row := HBoxContainer.new()
+		_panel_body.add_child(row)
+		var lbl := _make_label("%s ×%d  (%s)" % [
+			item_def.get("name", item_id),
+			int(entry["quantity"]),
+			item_def.get("description", ""),
+		], 14, COLOR_TEXT)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(lbl)
+		if item_def.get("category") == "consumable":
+			row.add_child(_make_button("使用", func(): item_use_requested.emit(item_id)))
+		elif item_def.get("category") == "equipment":
+			var captured_idx := idx
+			row.add_child(_make_button("装备", func(): item_equip_requested.emit(captured_idx)))
+
+
+func _render_skills_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "武学与气功"
+	var eff := pc.effective_stats()
+	var skill_dmg := roundi(float(eff["attack"]) * float(pc.skill.get("damage_multiplier", 1.85)))
+	_panel_body.add_child(_make_label(
+		"主动武功（快捷键 Q）：\n  %s\n  消耗内力：%d  |  冷却：%.1f 秒\n  施展距离：%.1f 米  |  预计威力：约 %d 点伤害" % [
+			pc.skill.get("name", "清风剑法·一式"),
+			int(pc.skill.get("mp_cost", 12)),
+			float(pc.skill.get("cooldown", 2.5)),
+			float(pc.skill.get("range", 3.2)),
+			skill_dmg,
+		],
+		15,
+		COLOR_TEXT
+	))
+	_panel_body.add_child(_make_label("普通攻击（快捷键 J / 左键点击怪物）：无消耗，冷却 0.55 秒，造成 %d 点基础伤害。" % eff["attack"], 14, COLOR_MUTED))
+	if not pc.skill_2.is_empty():
+		var s2_dmg := roundi(float(eff["attack"]) * float(pc.skill_2.get("damage_multiplier", 2.45)))
+		_panel_body.add_child(_make_label(
+			"\n一转武功（快捷键 R）：\n  %s（范围群体）\n  消耗内力：%d  |  冷却：%.1f 秒\n  施展距离：%.1f 米  |  预计威力：约 %d 点伤害" % [
+				pc.skill_2.get("name", "长虹贯日·二式"),
+				int(pc.skill_2.get("mp_cost", 22)),
+				float(pc.skill_2.get("cooldown", 5.0)),
+				float(pc.skill_2.get("range", 3.8)),
+				s2_dmg,
+			],
+			15,
+			COLOR_ACCENT
+		))
+
+
+func _render_quests_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "当前任务"
+	var q := pc.quest
+	var status_cn := "未接取"
+	match q.get("status"):
+		"in_progress": status_cn = "进行中"
+		"completed": status_cn = "已达成（待回报曹彬）"
+		"rewarded": status_cn = "已完成并领奖"
+	var reward_name: String = str(PlayableCharacter.ITEM_CATALOG.get(str(q.get("reward_item", "")), {}).get("name", ""))
+	_panel_body.add_child(_make_label(
+		"【%s】 — %s\n\n%s\n\n进度：击杀野怪 %d / %d\n奖励：经验 %d + 银两 %d + %s" % [
+			q.get("title", "泫勃除妖"),
+			status_cn,
+			q.get("description", ""),
+			int(q.get("kills", 0)),
+			int(q.get("target_kills", 3)),
+			int(q.get("reward_xp", 120)),
+			int(q.get("reward_silver", 500)),
+			reward_name,
+		],
+		15,
+		COLOR_TEXT
+	))
+	if pc.rank >= 1:
+		var b := pc.bounty_quest
+		var b_status_cn := "可接取"
+		if b.get("status") == "in_progress":
+			b_status_cn = "进行中 (%d / 1)" % int(b.get("kills", 0))
+		elif b.get("status") == "completed":
+			b_status_cn = "已达成（待回报曹彬）"
+		_panel_body.add_child(_make_label(
+			"\n【%s】 — %s\n%s\n奖励：经验 %d + 银两 %d + 强化石 ×1" % [
+				b.get("title", "山狼悬赏（循环）"),
+				b_status_cn,
+				b.get("description", ""),
+				int(b.get("reward_xp", 150)),
+				int(b.get("reward_silver", 300)),
+			],
+			14,
+			COLOR_ACCENT
+		))
+
+
+func _render_npc_quest_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "泫勃派弟子 · 曹彬"
+	var q := pc.quest
+	var status: String = str(q.get("status", "not_started"))
+	if status == "not_started":
+		_panel_body.add_child(_make_label("曹彬：「近来泫勃派北门外野猪与竹林兽频频滋扰行人。少侠可愿前往清理 3 只野怪？事成必有重谢！」", 15, COLOR_TEXT))
+		var btn := _make_button("接取任务：泫勃除妖", func(): quest_accept_requested.emit())
+		btn.name = "AcceptQuestButton"
+		_panel_body.add_child(btn)
+	elif status == "in_progress":
+		_panel_body.add_child(_make_label("曹彬：「少侠进度如何？目前已击败 %d / %d 只野怪。」" % [
+			int(q.get("kills", 0)),
+			int(q.get("target_kills", 3)),
+		], 15, COLOR_TEXT))
+	elif status == "completed":
+		_panel_body.add_child(_make_label("曹彬：「少侠身手不凡！这是答应你的酬谢：经验 120、银两 500 与青锋铁剑一柄！」", 15, COLOR_ACCENT))
+		var btn := _make_button("交付任务并领奖", func(): quest_turn_in_requested.emit())
+		btn.name = "TurnInQuestButton"
+		_panel_body.add_child(btn)
+	else:
+		if pc.rank == 0:
+			_panel_body.add_child(_make_label("曹彬：「少侠既已达成 Lv.%d 并平定除妖，现在可进行一转晋级，习得群攻剑诀 [长虹贯日·二式]！」" % pc.level, 15, COLOR_ACCENT))
+			var adv_btn := _make_button("进行一转晋级", func(): advance_rank_requested.emit())
+			adv_btn.name = "AdvanceRankButton"
+			adv_btn.disabled = pc.level < 2
+			_panel_body.add_child(adv_btn)
+		else:
+			_panel_body.add_child(_make_label("曹彬：「少侠已成一转剑侠，剑气贯长虹！演武林深处山狼头领频出，可接取循环悬赏。」", 15, COLOR_MUTED))
+			var b_status: String = str(pc.bounty_quest.get("status", "not_started"))
+			if b_status == "not_started":
+				var b_btn := _make_button("接取悬赏：击败山狼头领（奖励强化石）", func(): bounty_accept_requested.emit())
+				b_btn.name = "AcceptBountyButton"
+				_panel_body.add_child(b_btn)
+			elif b_status == "in_progress":
+				_panel_body.add_child(_make_label("悬赏进度：山狼头领 %d / 1" % int(pc.bounty_quest.get("kills", 0)), 14, COLOR_ACCENT))
+			elif b_status == "completed":
+				var bt_btn := _make_button("交付山狼悬赏（领强化石 + 300两）", func(): bounty_turn_in_requested.emit())
+				bt_btn.name = "TurnInBountyButton"
+				_panel_body.add_child(bt_btn)
+
+
+func _render_shop_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "泫勃补给商 · 银娇龙（银两：%d）" % pc.silver
+	_panel_body.add_child(_make_label("— 购买补给与装备 —", 14, COLOR_ACCENT))
+	for item_id: String in ["consumable_hp_small", "consumable_mana_ginseng", "material_enhance_stone", "weapon_sword_iron", "armor_xuanbo_robe"]:
+		var item_def: Dictionary = PlayableCharacter.ITEM_CATALOG[item_id]
+		var price := int(item_def["buy_price"])
+		var row := HBoxContainer.new()
+		_panel_body.add_child(row)
+		var lbl := _make_label("%s (%s) — %d 两" % [item_def["name"], item_def["description"], price], 14, COLOR_TEXT)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(lbl)
+		var captured_id := item_id
+		var btn := _make_button("购买", func(): shop_buy_requested.emit(captured_id))
+		btn.disabled = pc.silver < price
+		row.add_child(btn)
+
+	_panel_body.add_child(_make_label("\n— 出售背包物品 —", 14, COLOR_ACCENT))
+	if pc.inventory.is_empty():
+		_panel_body.add_child(_make_label("背包中没有可出售的物品。", 14, COLOR_MUTED))
+		return
+	for idx: int in range(pc.inventory.size()):
+		var entry: Dictionary = pc.inventory[idx]
+		var item_def: Dictionary = PlayableCharacter.ITEM_CATALOG.get(entry["item_id"], {})
+		var sell_price := int(item_def.get("sell_price", 0))
+		if sell_price <= 0:
+			continue
+		var row := HBoxContainer.new()
+		_panel_body.add_child(row)
+		var lbl := _make_label("%s ×%d — 回收价 %d 两" % [item_def["name"], int(entry["quantity"]), sell_price], 14, COLOR_MUTED)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(lbl)
+		var captured_idx := idx
+		row.add_child(_make_button("出售 1 个", func(): shop_sell_requested.emit(captured_idx)))
+
+
+func _render_blacksmith_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "铁匠铺 · 刀剑笑（银两：%d）" % pc.silver
+	var stone_qty := pc.get_item_quantity("material_enhance_stone")
+	_panel_body.add_child(_make_label("拥有强化石：%d 颗（每级提升武器 +3 攻击 / 防具 +2 防御，最高 +5）" % stone_qty, 14, COLOR_ACCENT))
+	for slot_info in [
+		["weapon", "当前武器"],
+		["body", "当前防具"],
+	]:
+		var slot: String = slot_info[0]
+		var slot_label: String = slot_info[1]
+		var item_id: String = str(pc.equipment.get(slot, ""))
+		var item_name: String = str(PlayableCharacter.ITEM_CATALOG.get(item_id, {}).get("name", "无"))
+		var lv := int(pc.equipment_enhance.get(slot, 0))
+		var cost := (lv + 1) * 100
+		var row := HBoxContainer.new()
+		_panel_body.add_child(row)
+		var desc := "%s：%s +%d" % [slot_label, item_name, lv]
+		if lv < 5:
+			desc += "  （强化至 +%d 需 1 强化石 + %d 两）" % [lv + 1, cost]
+		else:
+			desc += "  （已满级）"
+		var lbl := _make_label(desc, 14, COLOR_TEXT)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(lbl)
+		var btn := _make_button("强化", func(): enhance_requested.emit(slot))
+		btn.disabled = lv >= 5 or stone_qty < 1 or pc.silver < cost or item_id.is_empty()
+		row.add_child(btn)
+
+
+func _render_map_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "泫勃派导览图"
+	var pos: Array = pc.location.get("position", [0.0, 0.0, 12.0])
+	var cur_x := float(pos[0]) if pos.size() >= 3 else 0.0
+	var cur_z := float(pos[2]) if pos.size() >= 3 else 12.0
+	var area_name := "城区安全区（自然回血回蓝）" if cur_z >= 2.0 else "郊外演武林（野怪出没区）"
+	_panel_body.add_child(_make_label(
+		"当前位置：%s\n坐标：(%.1f, %.1f)\n\n" % [area_name, cur_x, cur_z]
+		+ "【南侧 · 泫勃派城区安全区 (Z ≥ 2)】\n"
+		+ "  • 曹彬（任务）：(-4.5, 9.5) — 接取/交付 [泫勃除妖]\n"
+		+ "  • 银娇龙（补给商）：(4.5, 9.5) — 买卖药品、装备与强化石\n"
+		+ "  • 刀剑笑（铁匠）：(-6.8, 14.0) — 武器与防具强化\n\n"
+		+ "【北侧 · 郊外演武林 (Z < 2)】\n"
+		+ "  • 野猪：(-5.5, -10.0) / (6.5, -14.0)\n"
+		+ "  • 竹林兽：(-4.0, -20.0) / (5.0, -22.0)\n"
+		+ "  • 山狼头领（精英）：(0.0, -27.0) — 掉落强化石",
+		14,
+		COLOR_TEXT
+	))
+	var return_btn := _make_button("一键回城（返回安全区广场）", func(): return_to_town_requested.emit())
+	return_btn.name = "ReturnToTownButton"
+	_panel_body.add_child(return_btn)
+
+
+func _render_warehouse_panel(pc: PlayableCharacter) -> void:
+	_panel_title.text = "泫勃钱庄仓库（随身：%d 两 | 仓库：%d 两）" % [pc.silver, pc.warehouse_silver]
+	var silver_row := HBoxContainer.new()
+	silver_row.add_theme_constant_override("separation", 8)
+	_panel_body.add_child(silver_row)
+	var dep_btn := _make_button("存入 100 两", func(): warehouse_deposit_silver_requested.emit(100))
+	dep_btn.disabled = pc.silver < 100
+	silver_row.add_child(dep_btn)
+	var wit_btn := _make_button("取出 100 两", func(): warehouse_withdraw_silver_requested.emit(100))
+	wit_btn.disabled = pc.warehouse_silver < 100
+	silver_row.add_child(wit_btn)
+
+	_panel_body.add_child(_make_label("— 仓库物品 —", 14, COLOR_ACCENT))
+	if pc.warehouse_items.is_empty():
+		_panel_body.add_child(_make_label("仓库暂无寄存物品。", 14, COLOR_MUTED))
+	else:
+		for idx: int in range(pc.warehouse_items.size()):
+			var entry: Dictionary = pc.warehouse_items[idx]
+			var item_def: Dictionary = PlayableCharacter.ITEM_CATALOG.get(entry["item_id"], {})
+			var row := HBoxContainer.new()
+			_panel_body.add_child(row)
+			var lbl := _make_label("%s ×%d" % [item_def.get("name", entry["item_id"]), int(entry["quantity"])], 14, COLOR_TEXT)
+			lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			row.add_child(lbl)
+			var captured_idx := idx
+			row.add_child(_make_button("取出 1 个", func(): warehouse_withdraw_item_requested.emit(captured_idx)))
+
+	_panel_body.add_child(_make_label("\n— 随身背包（点击存入）—", 14, COLOR_ACCENT))
+	for idx: int in range(pc.inventory.size()):
+		var entry: Dictionary = pc.inventory[idx]
+		var item_def: Dictionary = PlayableCharacter.ITEM_CATALOG.get(entry["item_id"], {})
+		var row := HBoxContainer.new()
+		_panel_body.add_child(row)
+		var lbl := _make_label("%s ×%d" % [item_def.get("name", entry["item_id"]), int(entry["quantity"])], 14, COLOR_MUTED)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(lbl)
+		var captured_idx := idx
+		row.add_child(_make_button("存入 1 个", func(): warehouse_deposit_item_requested.emit(captured_idx)))
+
+
+func _make_panel(pos: Vector2, min_size: Vector2) -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.position = pos
+	panel.custom_minimum_size = min_size
+	panel.add_theme_stylebox_override("panel", UI.box(UI.PANEL, UI.EDGE, 12))
+	return panel
+
+
+func _make_label(text: String, font_size: int, color: Color) -> Label:
+	var lbl := Label.new()
+	lbl.text = text
+	lbl.add_theme_font_size_override("font_size", font_size)
+	lbl.add_theme_color_override("font_color", color)
+	return lbl
+
+
+func _make_button(text: String, on_pressed: Callable) -> Button:
+	var btn := Button.new()
+	btn.text = text
+	btn.custom_minimum_size = Vector2(68, 32)
+	btn.pressed.connect(on_pressed)
+	return btn
+
+
+func _make_bar(fill_color: Color) -> Array:
+	var bar := ProgressBar.new()
+	bar.custom_minimum_size = Vector2(0, 10)
+	bar.show_percentage = false
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = UI.DARK
+	bg.set_corner_radius_all(3)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = fill_color
+	fill.set_corner_radius_all(3)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fill)
+	var lbl := _make_label("", 12, COLOR_MUTED)
+	return [bar, lbl]

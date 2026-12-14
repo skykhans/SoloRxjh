@@ -58,14 +58,14 @@ func _initialize() -> void:
 	var sky: Sky = (
 		(yard.get_node("WorldEnvironment") as WorldEnvironment).environment.sky
 	)
-	var sky_material: ProceduralSkyMaterial = sky.sky_material as ProceduralSkyMaterial
+	var sky_material := sky.sky_material as ShaderMaterial
 	if not _require(
 		player != null
 			and target != null
 			and yard.get_node_or_null("WorldEnvironment") is WorldEnvironment
 			and yard.get_node_or_null("Camera3D") is Camera3D
 			and yard.get_node_or_null("HUD") is CanvasLayer
-			and sky_material != null
+			and sky_material != null and sky_material.get_shader_parameter("panorama") != null
 			and _weapon_materials_are_styled(player)
 			and yard.find_child("TrainingTitle", true, false) is Label
 			and training_status != null

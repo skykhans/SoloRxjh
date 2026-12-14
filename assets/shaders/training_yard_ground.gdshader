@@ -5,6 +5,7 @@ uniform vec4 grass_deep : source_color = vec4(0.18, 0.29, 0.17, 1.0);
 uniform vec4 grass_light : source_color = vec4(0.34, 0.43, 0.23, 1.0);
 uniform vec4 moss_color : source_color = vec4(0.30, 0.40, 0.22, 1.0);
 uniform vec4 earth_color : source_color = vec4(0.38, 0.34, 0.25, 1.0);
+uniform bool city_plaza = false;
 
 varying vec3 world_position;
 
@@ -48,12 +49,21 @@ void fragment() {
 	float moss = smoothstep(0.69, 0.83, broad + detail * 0.12);
 	grass = mix(grass, moss_color.rgb, moss * 0.38);
 
-	float path_curve = 0.18 * sin(field.y * 0.17);
-	float path_distance = abs(field.x - path_curve);
-	float path_edge = 1.0 - smoothstep(1.35, 2.65, path_distance);
-	float path_texture = value_noise(field * 0.72);
-	vec3 earth = mix(earth_color.rgb * 0.82, earth_color.rgb * 1.12, path_texture);
-
-	ALBEDO = mix(grass, earth, path_edge * 0.86);
+	float distance_to_edge = abs(field.x) - 2.5;
+	if (city_plaza) {
+		vec2 plaza = abs(field - vec2(0.0, 13.0)) - vec2(14.0, 11.0);
+		distance_to_edge = min(distance_to_edge, max(plaza.x, plaza.y));
+	}
+	vec2 tile = field / vec2(1.24, 0.84);
+	tile.x += 0.5 * mod(floor(tile.y), 2.0);
+	vec2 edge = 0.5 - abs(fract(tile) - 0.5);
+	float grout = smoothstep(0.003, 0.024, min(edge.x, edge.y) - 0.009 * flecks);
+	float grain = value_noise(field * 28.0);
+	vec3 stone = mix(vec3(0.15, 0.18, 0.17), vec3(0.34, 0.32, 0.26), hash_cell(floor(tile)));
+	stone *= 0.74 + detail * 0.28 + grain * 0.16 + flecks * 0.10;
+	float verge = distance_to_edge + (detail - 0.5) * 0.4;
+	vec3 soil = mix(earth_color.rgb, grass, smoothstep(0.0, 0.55, verge));
+	vec3 paving = mix(earth_color.rgb * 0.51, stone, grout);
+	ALBEDO = mix(paving, soil, smoothstep(-0.28, 0.08, verge)) * (0.9 + grain * 0.2);
 	ROUGHNESS = 0.96;
 }

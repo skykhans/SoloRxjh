@@ -13,21 +13,13 @@ signal quit_requested
 signal session_settings_changed(settings: Dictionary)
 
 const ARCHIVE_REPOSITORY: Script = preload("res://scripts/archive_repository.gd")
-const FANG_CHEN_VISUAL_STYLE: Script = preload(
-	"res://scripts/fang_chen_visual_style.gd"
-)
-const FONT_PATH: String = "res://assets/fonts/NotoSansCJKsc-Regular.otf"
-const MODEL_PATH: String = "res://assets/models/characters/fang_chen.glb"
-const BACKGROUND_PATH: String = "res://assets/images/qianzhu_valley_menu.png"
-
-const COLOR_BACKGROUND: Color = Color("#18221f")
-const COLOR_PANEL: Color = Color("#1b2925")
-const COLOR_PANEL_ALT: Color = Color("#293b34")
-const COLOR_TEXT: Color = Color("#f0eee4")
-const COLOR_MUTED: Color = Color("#c2c6b8")
-const COLOR_ACCENT: Color = Color("#9fcbb0")
-const COLOR_ERROR: Color = Color("#d98268")
-const COLOR_DIVIDER: Color = Color("#728276")
+const PORTRAIT := preload("res://scripts/character_portrait.gd")
+const UI := preload("res://scripts/dusk_theme.gd")
+const BACKGROUND_PATH := "res://assets/images/cloud_sea.png"
+const COLOR_TEXT := UI.TEXT
+const COLOR_MUTED := UI.MUTED
+const COLOR_ACCENT := UI.GOLD
+const COLOR_ERROR := UI.ROSE
 
 var _repository: RefCounted
 var _profile_list: VBoxContainer
@@ -51,6 +43,7 @@ var _all_profiles_valid: bool = false
 var _profiles_directory: String = ""
 var _map_overlay: Control
 var _settings_dialog: ConfirmationDialog
+var _settings_note: Label
 var _quit_dialog: ConfirmationDialog
 var _settings_values: Dictionary = {}
 var _confirmed_settings: Dictionary = {}
@@ -64,6 +57,7 @@ var _create_char_name: LineEdit
 var _create_char_class: OptionButton
 var _create_char_body: OptionButton
 var _create_char_error: Label
+var _create_char_existing_box: VBoxContainer
 var _create_char_profile_id: String = ""
 var _create_char_profile_revision: int = 0
 
@@ -75,31 +69,15 @@ func _init(profiles_directory: String = "") -> void:
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_repository = ARCHIVE_REPOSITORY.new(_profiles_directory)
-	_build_theme()
+	theme = UI.make(18)
 	_build_layout()
 	_refresh_profiles()
-
-
-func _process(delta: float) -> void:
-	if _model_pivot != null:
-		_model_pivot.rotate_y(delta * 0.12)
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_cancel") and _map_overlay != null and _map_overlay.visible:
 		_map_overlay.hide()
 		get_viewport().set_input_as_handled()
-
-
-func _build_theme() -> void:
-	var font: FontFile = load(FONT_PATH) as FontFile
-	if font == null:
-		push_error("无法加载正式中文字体：%s" % FONT_PATH)
-		return
-	var ui_theme: Theme = Theme.new()
-	ui_theme.default_font = font
-	ui_theme.default_font_size = 18
-	theme = ui_theme
 
 
 func _build_layout() -> void:
@@ -111,32 +89,34 @@ func _build_layout() -> void:
 	add_child(columns)
 
 	var left_column: MarginContainer = MarginContainer.new()
-	left_column.custom_minimum_size = Vector2(520.0, 0.0)
-	left_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left_column.add_theme_constant_override("margin_left", 64)
-	left_column.add_theme_constant_override("margin_top", 46)
-	left_column.add_theme_constant_override("margin_right", 44)
-	left_column.add_theme_constant_override("margin_bottom", 44)
+	left_column.custom_minimum_size = Vector2(640.0, 0.0)
+	left_column.size_flags_horizontal = Control.SIZE_FILL
+	left_column.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	left_column.custom_minimum_size.y = 720
+	left_column.add_theme_constant_override("margin_left", 46)
+	left_column.add_theme_constant_override("margin_top", 28)
+	left_column.add_theme_constant_override("margin_right", 26)
+	left_column.add_theme_constant_override("margin_bottom", 28)
 	columns.add_child(left_column)
 
 	var content: VBoxContainer = VBoxContainer.new()
-	content.add_theme_constant_override("separation", 12)
+	content.add_theme_constant_override("separation", 9)
 	left_column.add_child(content)
 
 	var brand: Label = Label.new()
 	brand.text = "SoloRxjh"
-	brand.add_theme_font_size_override("font_size", 38)
-	brand.add_theme_color_override("font_color", COLOR_TEXT)
+	brand.add_theme_font_size_override("font_size", 46)
+	brand.add_theme_color_override("font_color", UI.GOLD)
 	content.add_child(brand)
 
 	var tagline: Label = Label.new()
-	tagline.text = "热血江湖 · 单机角色扮演"
+	tagline.text = "热血江湖    ·    单机角色扮演"
 	tagline.add_theme_font_size_override("font_size", 16)
-	tagline.add_theme_color_override("font_color", COLOR_MUTED)
+	tagline.add_theme_color_override("font_color", UI.MUTED)
 	content.add_child(tagline)
 
 	var divider: ColorRect = ColorRect.new()
-	divider.color = COLOR_DIVIDER
+	divider.color = UI.EDGE
 	divider.custom_minimum_size = Vector2(0.0, 1.0)
 	content.add_child(divider)
 
@@ -211,6 +191,8 @@ func _build_layout() -> void:
 	quit_button.name = "QuitButton"
 	quit_button.pressed.connect(_on_quit_pressed)
 	actions.add_child(quit_button)
+	for button: Button in actions.get_children():
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 	var image_column: Control = Control.new()
 	image_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -239,9 +221,16 @@ func _build_valley_background() -> void:
 	background.z_index = -2
 	add_child(background)
 
-	var shade: ColorRect = ColorRect.new()
+	var wash := GradientTexture2D.new()
+	wash.gradient = Gradient.new()
+	wash.gradient.offsets = PackedFloat32Array([0, 0.37, 0.6, 1])
+	wash.gradient.colors = PackedColorArray([
+		Color("#061127b8"), Color("#101a307a"), Color.TRANSPARENT, Color.TRANSPARENT
+	])
+	wash.fill_to = Vector2.RIGHT
+	var shade := TextureRect.new()
+	shade.texture = wash
 	shade.name = "MenuBackgroundShade"
-	shade.color = Color("#111a1680")
 	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	shade.z_index = -1
@@ -256,7 +245,13 @@ func _build_map_overlay() -> void:
 	add_child(_map_overlay)
 
 	var backdrop: ColorRect = ColorRect.new()
-	backdrop.color = Color("#0b1513ef")
+	var scenery := TextureRect.new()
+	scenery.texture = load("res://assets/images/dusk_panorama.png")
+	scenery.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	scenery.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	scenery.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_map_overlay.add_child(scenery)
+	backdrop.color = Color("#08152cd0")
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_map_overlay.add_child(backdrop)
 
@@ -288,7 +283,9 @@ func _build_map_overlay() -> void:
 
 	var map_button: Button = _make_button("查看地图", false)
 	map_button.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	map_button.position = Vector2(-160.0, 46.0)
+	map_button.offset_left = -150
+	map_button.offset_top = 36
+	map_button.size = map_button.custom_minimum_size
 	map_button.z_index = 2
 	map_button.pressed.connect(_map_overlay.show)
 	add_child(map_button)
@@ -302,16 +299,16 @@ func _draw_region_map(map: Control) -> void:
 		origin + Vector2(size.x * 0.23, size.y * 0.54),
 		origin + Vector2(size.x * 0.39, size.y * 0.61),
 		origin + Vector2(size.x * 0.54, size.y * 0.38),
-		origin + Vector2(size.x * 0.7, size.y * 0.42),
-		origin + Vector2(size.x * 0.84, size.y * 0.18),
+		origin + Vector2(size.x * 0.66, size.y * 0.42),
+		origin + Vector2(size.x * 0.78, size.y * 0.18),
 	])
-	map.draw_polyline(route, Color("#bba777"), 5.0, true)
+	map.draw_polyline(route, UI.GOLD, 3.0, true)
 	var font: Font = theme.default_font
 	var places: Array[Dictionary] = [
-		{"name": "泫勃派", "at": route[0], "color": Color("#94c8ae")},
+		{"name": "泫勃派", "at": route[0], "color": Color("#aecaff")},
 		{"name": "竹桥", "at": route[1], "color": Color("#c4b17f")},
 		{"name": "竹林营地", "at": route[2], "color": Color("#d28d67")},
-		{"name": "千竹岭", "at": route[3], "color": Color("#94c8ae")},
+		{"name": "千竹岭", "at": route[3], "color": Color("#aecaff")},
 		{"name": "巡山小径", "at": route[4], "color": Color("#c4b17f")},
 		{"name": "琉璃剑宗", "at": route[5], "color": Color("#d1c18d")},
 	]
@@ -323,16 +320,26 @@ func _draw_region_map(map: Control) -> void:
 	map.draw_string(font, Vector2(size.x * 0.67, size.y * 0.83), "溪流", HORIZONTAL_ALIGNMENT_CENTER, -1.0, 16, Color("#82b7bb"))
 
 
+func _dialog_note(content: VBoxContainer, text: String) -> Label:
+	var note := Label.new()
+	note.text = text
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_color_override("font_color", COLOR_MUTED)
+	content.add_child(note)
+	return note
+
+
 func _build_rename_dialog() -> void:
 	_rename_dialog = ConfirmationDialog.new()
 	_rename_dialog.title = "更改档案名称"
-	_rename_dialog.dialog_text = "新名称将立即保存。"
+	_rename_dialog.get_cancel_button().text = "取消"
 	_rename_dialog.confirmed.connect(_on_rename_confirmed)
 	add_child(_rename_dialog)
 
 	var content: VBoxContainer = VBoxContainer.new()
 	content.add_theme_constant_override("separation", 10)
 	_rename_dialog.add_child(content)
+	_dialog_note(content, "新名称将立即保存。")
 
 	_rename_input = LineEdit.new()
 	_rename_input.custom_minimum_size = Vector2(440.0, 44.0)
@@ -346,7 +353,7 @@ func _build_rename_dialog() -> void:
 func _build_delete_dialog() -> void:
 	_delete_dialog = ConfirmationDialog.new()
 	_delete_dialog.title = "永久删除档案"
-	_delete_dialog.dialog_text = "此操作不可撤销。请输入完整档案名称确认。"
+	_delete_dialog.get_cancel_button().text = "取消"
 	_delete_dialog.confirmed.connect(_on_delete_confirmed)
 	_delete_dialog.canceled.connect(_clear_delete_confirmation)
 	add_child(_delete_dialog)
@@ -354,6 +361,7 @@ func _build_delete_dialog() -> void:
 	var content: VBoxContainer = VBoxContainer.new()
 	content.add_theme_constant_override("separation", 10)
 	_delete_dialog.add_child(content)
+	_dialog_note(content, "此操作不可撤销。请输入完整档案名称确认。")
 
 	_delete_summary = Label.new()
 	_delete_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -381,6 +389,7 @@ func _build_settings_dialog() -> void:
 	var content: VBoxContainer = VBoxContainer.new()
 	content.add_theme_constant_override("separation", 10)
 	_settings_dialog.add_child(content)
+	_settings_note = _dialog_note(content, "")
 
 	var volume_labels: Array[String] = ["主音量", "音乐音量", "音效音量", "界面音量"]
 	var volume_keys: Array[String] = [
@@ -507,15 +516,20 @@ func _build_create_character_dialog() -> void:
 	_create_char_body = OptionButton.new()
 	_create_char_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_create_char_body.add_item("男侠")
-	_create_char_body.set_item_metadata(0, "male_standard")
+	_create_char_body.set_item_metadata(0, "male")
 	_create_char_body.add_item("女侠")
-	_create_char_body.set_item_metadata(1, "female_standard")
+	_create_char_body.set_item_metadata(1, "female")
 	body_row.add_child(_create_char_body)
 
 	_create_char_error = Label.new()
 	_create_char_error.add_theme_color_override("font_color", COLOR_ERROR)
 	_create_char_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_create_char_error.custom_minimum_size.x = 440
 	content.add_child(_create_char_error)
+
+	_create_char_existing_box = VBoxContainer.new()
+	_create_char_existing_box.add_theme_constant_override("separation", 6)
+	content.add_child(_create_char_existing_box)
 	add_child(_create_char_dialog)
 
 
@@ -554,7 +568,7 @@ func _on_settings_pressed() -> void:
 	_settings_profile_id = ""
 	_settings_profile_name = ""
 	_settings_profile_revision = 0
-	_settings_dialog.dialog_text = "应用后立即作用于本次会话；之后新建的档案会保存这些设置。"
+	_settings_note.text = "应用后立即生效，新建的档案会保存这些设置。"
 	if _confirmed_settings.is_empty():
 		_confirmed_settings = SettingsRuntime.default_settings()
 		if _confirmed_settings.is_empty():
@@ -574,13 +588,14 @@ func _on_profile_settings_pressed(
 	_settings_profile_id = profile_id
 	_settings_profile_name = profile_name
 	_settings_profile_revision = profile_revision
-	_settings_dialog.dialog_text = "应用后立即作用于本次会话，并保存到此档案。"
+	_settings_note.text = "应用后立即生效，并保存到此档案。"
 	_settings_values = settings.duplicate(true)
 	_populate_settings_dialog()
 	_settings_dialog.popup_centered(Vector2i(620, 580))
 
 
 func _populate_settings_dialog() -> void:
+	_settings_note.add_theme_color_override("font_color", COLOR_MUTED)
 	for key: String in _settings_controls:
 		var control: Variant = _settings_controls[key]
 		if key in ["master_volume", "music_volume", "sfx_volume", "ui_volume"]:
@@ -687,109 +702,28 @@ func set_confirmed_session_settings(settings: Dictionary) -> void:
 
 func show_settings_error(message: String) -> void:
 	if _settings_dialog.visible:
-		_settings_dialog.dialog_text = message
+		_settings_note.text = message
+		_settings_note.add_theme_color_override("font_color", COLOR_ERROR)
 		return
 	_status.text = message
 	_status.add_theme_color_override("font_color", COLOR_ERROR)
 
 
 func _build_character_view(parent: Control) -> void:
-	var viewport_container: SubViewportContainer = SubViewportContainer.new()
-	viewport_container.name = "CharacterPreviewContainer"
-	viewport_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	viewport_container.stretch = true
-	viewport_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(viewport_container)
+	var portrait := PORTRAIT.new()
+	portrait.name = "CharacterPreviewContainer"
+	portrait.hide()
+	portrait.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	parent.add_child(portrait)
+	_model_pivot = portrait.pivot
 
-	var viewport: SubViewport = SubViewport.new()
-	viewport.name = "CharacterPreviewViewport"
-	viewport.size = Vector2i(900, 900)
-	viewport.own_world_3d = true
-	viewport.transparent_bg = true
-	viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
-	viewport_container.add_child(viewport)
-
-	var world: Node3D = Node3D.new()
-	viewport.add_child(world)
-
-	var environment_node: WorldEnvironment = WorldEnvironment.new()
-	var environment: Environment = Environment.new()
-	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color(0.0, 0.0, 0.0, 0.0)
-	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("#b0c2b3")
-	environment.ambient_light_energy = 0.48
-	environment_node.environment = environment
-	world.add_child(environment_node)
-
-	var ground: MeshInstance3D = MeshInstance3D.new()
-	var ground_mesh: PlaneMesh = PlaneMesh.new()
-	ground_mesh.size = Vector2(10.0, 10.0)
-	ground.mesh = ground_mesh
-	ground.position.y = -0.04
-	var ground_material: StandardMaterial3D = StandardMaterial3D.new()
-	ground_material.albedo_color = Color("#27332d")
-	ground_material.roughness = 0.92
-	ground_material.metallic = 0.0
-	ground.material_override = ground_material
-	world.add_child(ground)
-
-	var key_light: DirectionalLight3D = DirectionalLight3D.new()
-	key_light.rotation_degrees = Vector3(-32.0, -24.0, 0.0)
-	key_light.light_energy = 1.35
-	key_light.shadow_enabled = true
-	world.add_child(key_light)
-
-	var fill_light: OmniLight3D = OmniLight3D.new()
-	fill_light.position = Vector3(-2.2, 2.4, 2.4)
-	fill_light.light_color = Color("#7ebfae")
-	fill_light.light_energy = 0.75
-	fill_light.omni_range = 7.0
-	world.add_child(fill_light)
-
-	var model_scene: PackedScene = load(MODEL_PATH) as PackedScene
-	if model_scene == null:
-		push_error("无法加载档案界面角色资源：%s" % MODEL_PATH)
-		return
-	_model_pivot = Node3D.new()
-	world.add_child(_model_pivot)
-	var model: Node3D = model_scene.instantiate() as Node3D
-	if model == null:
-		push_error("档案界面角色资源根节点不是Node3D：%s" % MODEL_PATH)
-		return
-	_model_pivot.add_child(model)
-	var weapon_style_result: Dictionary = FANG_CHEN_VISUAL_STYLE.apply_to_model(model)
-	if not weapon_style_result.get("ok", false):
-		push_error("档案界面武器样式初始化失败：%s" % weapon_style_result.get("error", "unknown"))
-		return
-
-	var camera: Camera3D = Camera3D.new()
-	camera.position = Vector3(0.0, 1.45, 4.8)
-	camera.fov = 34.0
-	camera.current = true
-	world.add_child(camera)
-	camera.look_at(Vector3(0.0, 1.0, 0.0), Vector3.UP)
-
-	var caption: VBoxContainer = VBoxContainer.new()
-	caption.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	caption.position = Vector2(-370.0, -94.0)
-	caption.size = Vector2(330.0, 62.0)
-	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	viewport_container.add_child(caption)
-
-	var caption_title: Label = Label.new()
-	caption_title.text = "方尘"
-	caption_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	caption_title.add_theme_font_size_override("font_size", 22)
-	caption_title.add_theme_color_override("font_color", COLOR_TEXT)
-	caption.add_child(caption_title)
-
-	var caption_detail: Label = Label.new()
-	caption_detail.text = "泫勃派 · 初入江湖"
-	caption_detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	caption_detail.add_theme_font_size_override("font_size", 15)
-	caption_detail.add_theme_color_override("font_color", COLOR_MUTED)
-	caption.add_child(caption_detail)
+	var toggle := _make_button("查看模型", false)
+	toggle.name = "ModelToggle"
+	toggle.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	toggle.position = Vector2(-150, 92)
+	toggle.toggle_mode = true
+	toggle.toggled.connect(portrait.switch_view.bind(toggle, get_node("MenuBackground"), BACKGROUND_PATH))
+	parent.add_child(toggle)
 
 
 func _refresh_profiles(preserve_status: bool = false) -> void:
@@ -811,7 +745,12 @@ func _refresh_profiles(preserve_status: bool = false) -> void:
 	_capacity_label.text = "档案 %d / 3" % profiles.size()
 	if profiles.is_empty():
 		var empty_state: Label = Label.new()
-		empty_state.text = "尚无档案"
+		empty_state.text = "尚无档案，输入名称开始新的旅程"
+		empty_state.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		empty_state.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		empty_state.custom_minimum_size.y = 82
+		var empty_style := UI.box(Color("#15244288"))
+		empty_state.add_theme_stylebox_override("normal", empty_style)
 		empty_state.add_theme_color_override("font_color", COLOR_MUTED)
 		_profile_list.add_child(empty_state)
 	for profile: Dictionary in profiles:
@@ -832,17 +771,11 @@ func _refresh_profiles(preserve_status: bool = false) -> void:
 func _make_profile_row(profile: Dictionary) -> Control:
 	var row: PanelContainer = PanelContainer.new()
 	row.custom_minimum_size = Vector2(0.0, 82.0)
-	var style: StyleBoxFlat = StyleBoxFlat.new()
-	style.bg_color = COLOR_PANEL if profile.get("valid", false) else Color("#342421")
-	style.set_corner_radius_all(4)
-	style.content_margin_left = 14.0
-	style.content_margin_right = 14.0
-	style.content_margin_top = 8.0
-	style.content_margin_bottom = 8.0
+	var style := UI.box(UI.PANEL if profile.get("valid", false) else Color("#402533"), UI.EDGE, 14)
 	row.add_theme_stylebox_override("panel", style)
 
 	var row_content: HBoxContainer = HBoxContainer.new()
-	row_content.add_theme_constant_override("separation", 8)
+	row_content.add_theme_constant_override("separation", 5)
 	row.add_child(row_content)
 
 	var text: VBoxContainer = VBoxContainer.new()
@@ -858,6 +791,8 @@ func _make_profile_row(profile: Dictionary) -> Control:
 		if profile.get("valid", false)
 		else profile.get("file_name", "档案")
 	)
+	title.tooltip_text = title.text
+	title.mouse_filter = Control.MOUSE_FILTER_PASS
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title.add_theme_color_override(
 		"font_color",
@@ -896,7 +831,7 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	var load_label: String = "预览" if read_only else ("进入" if is_playable else "载入")
 	var load_button := _make_button(load_label, true)
 	load_button.name = "LoadProfileButton"
-	load_button.custom_minimum_size = Vector2(68.0, 46.0)
+	load_button.custom_minimum_size = Vector2(60.0, 44.0)
 	load_button.disabled = not _all_profiles_valid or not profile.get("valid", false)
 	load_button.tooltip_text = (
 		"进入泫勃派开始游玩并支持存档"
@@ -909,11 +844,11 @@ func _make_profile_row(profile: Dictionary) -> Control:
 		)
 	row_content.add_child(load_button)
 
-	var char_button: Button = _make_button("建角", false)
+	var char_button: Button = _make_button("角色", false)
 	char_button.name = "CreateCharacterButton"
-	char_button.custom_minimum_size = Vector2(68.0, 46.0)
-	char_button.disabled = not editable or int(profile.get("character_count", 0)) >= 6
-	char_button.tooltip_text = "在此档案中创建新角色并进入江湖"
+	char_button.custom_minimum_size = Vector2(60.0, 44.0)
+	char_button.disabled = not editable
+	char_button.tooltip_text = "创建、切换或删除此档案中的角色"
 	if editable:
 		char_button.pressed.connect(
 			_on_create_character_pressed.bind(
@@ -924,7 +859,7 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	row_content.add_child(char_button)
 
 	var rename_button: Button = _make_button("改名", false)
-	rename_button.custom_minimum_size = Vector2(68.0, 46.0)
+	rename_button.custom_minimum_size = Vector2(60.0, 44.0)
 	rename_button.disabled = not editable
 	if editable:
 		rename_button.pressed.connect(
@@ -937,7 +872,7 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	row_content.add_child(rename_button)
 
 	var settings_button: Button = _make_button("设置", false)
-	settings_button.custom_minimum_size = Vector2(68.0, 46.0)
+	settings_button.custom_minimum_size = Vector2(60.0, 44.0)
 	settings_button.disabled = not editable
 	if editable:
 		settings_button.pressed.connect(
@@ -951,7 +886,7 @@ func _make_profile_row(profile: Dictionary) -> Control:
 	row_content.add_child(settings_button)
 
 	var delete_button: Button = _make_button("删除", false)
-	delete_button.custom_minimum_size = Vector2(68.0, 46.0)
+	delete_button.custom_minimum_size = Vector2(60.0, 44.0)
 	delete_button.disabled = not editable
 	if editable:
 		delete_button.pressed.connect(
@@ -970,20 +905,14 @@ func _make_button(label: String, emphasized: bool) -> Button:
 	var button: Button = Button.new()
 	button.text = label
 	button.custom_minimum_size = Vector2(104.0, 48.0)
-	button.focus_mode = Control.FOCUS_ALL
-	var normal: StyleBoxFlat = StyleBoxFlat.new()
-	normal.bg_color = COLOR_ACCENT if emphasized else COLOR_PANEL_ALT
-	normal.set_corner_radius_all(4)
-	normal.content_margin_left = 16.0
-	normal.content_margin_right = 16.0
-	button.add_theme_stylebox_override("normal", normal)
-	var hover: StyleBoxFlat = normal.duplicate() as StyleBoxFlat
-	hover.bg_color = Color("#66c9ac") if emphasized else Color("#2b3d35")
-	button.add_theme_stylebox_override("hover", hover)
-	var pressed: StyleBoxFlat = normal.duplicate() as StyleBoxFlat
-	pressed.bg_color = Color("#3c9a82") if emphasized else Color("#17211d")
-	button.add_theme_stylebox_override("pressed", pressed)
-	button.add_theme_color_override("font_color", Color("#10201b") if emphasized else COLOR_TEXT)
+	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	if emphasized:
+		button.add_theme_stylebox_override("normal", UI.box(Color("#ecc38f"), UI.GOLD))
+		button.add_theme_stylebox_override("hover", UI.box(Color("#ffe3b2"), UI.TEXT))
+		button.add_theme_stylebox_override("pressed", UI.box(Color("#d7a279"), UI.GOLD))
+		for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
+			button.add_theme_color_override(state, UI.DARK)
 	return button
 
 
@@ -1045,8 +974,81 @@ func _on_create_character_pressed(profile_id: String, revision: int) -> void:
 	_create_char_class.select(0)
 	_create_char_body.select(0)
 	_create_char_error.text = ""
-	_create_char_dialog.popup_centered(Vector2i(520, 310))
+	_refresh_existing_characters_box()
+	_create_char_dialog.popup_centered(Vector2i(540, 260))
 	_create_char_name.grab_focus()
+
+
+func _refresh_existing_characters_box() -> void:
+	for child: Node in _create_char_existing_box.get_children():
+		child.queue_free()
+	var catalog: Dictionary = _repository.list_profiles()
+	if not catalog.get("ok", false):
+		return
+	var target: Dictionary = {}
+	for profile: Dictionary in catalog.get("profiles", []):
+		if profile["profile_id"] == _create_char_profile_id:
+			target = profile
+			break
+	if target.is_empty():
+		return
+	_create_char_profile_revision = int(target["revision"])
+	var chars: Array = target.get("data", {}).get("characters", [])
+	_create_char_dialog.get_ok_button().disabled = chars.size() >= 6
+	if chars.is_empty():
+		return
+	var heading := Label.new()
+	heading.text = "已有角色（%d / 6）" % chars.size()
+	heading.add_theme_color_override("font_color", COLOR_ACCENT)
+	_create_char_existing_box.add_child(heading)
+	var selected_id: String = str(target.get("data", {}).get("selected_character_id", ""))
+	for ch: Variant in chars:
+		if not ch is Dictionary:
+			continue
+		var cid: String = str(ch.get("identity", {}).get("character_id", ""))
+		var cname: String = str(ch.get("identity", {}).get("name", ""))
+		var ps: Dictionary = ch.get("playable_state", {})
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		_create_char_existing_box.add_child(row)
+		var lbl := Label.new()
+		var mark := "（当前）" if cid == selected_id else ""
+		lbl.text = "%s · %s Lv.%d %s" % [cname, ps.get("class_name_cn", "剑客"), int(ps.get("level", 1)), mark]
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(lbl)
+		var select_btn := _make_button("设为当前", false)
+		select_btn.custom_minimum_size = Vector2(84.0, 32.0)
+		select_btn.disabled = cid == selected_id
+		select_btn.pressed.connect(_on_select_existing_character.bind(cid))
+		row.add_child(select_btn)
+		var del_btn := _make_button("删除", false)
+		del_btn.custom_minimum_size = Vector2(64.0, 32.0)
+		del_btn.pressed.connect(_on_delete_existing_character.bind(cid))
+		row.add_child(del_btn)
+
+
+func _on_select_existing_character(character_id: String) -> void:
+	var res: Dictionary = _repository.select_playable_character(
+		_create_char_profile_id, _create_char_profile_revision, character_id
+	)
+	if not res.get("ok", false):
+		_create_char_error.text = res.get("error", "切换角色失败")
+		return
+	_create_char_error.text = ""
+	_refresh_profiles(true)
+	_refresh_existing_characters_box()
+
+
+func _on_delete_existing_character(character_id: String) -> void:
+	var res: Dictionary = _repository.delete_playable_character(
+		_create_char_profile_id, _create_char_profile_revision, character_id
+	)
+	if not res.get("ok", false):
+		_create_char_error.text = res.get("error", "删除角色失败")
+		return
+	_create_char_error.text = ""
+	_refresh_profiles(true)
+	_refresh_existing_characters_box()
 
 
 func _on_create_character_confirmed() -> void:
@@ -1085,7 +1087,7 @@ func _on_rename_pressed(profile_id: String, profile_name: String, revision: int)
 	_rename_expected_name = profile_name
 	_rename_expected_revision = revision
 	_rename_input.text = profile_name
-	_rename_dialog.popup_centered(Vector2i(560, 190))
+	_rename_dialog.popup_centered(Vector2i(560, 160))
 	_rename_input.grab_focus()
 	_rename_input.select_all()
 
@@ -1134,7 +1136,7 @@ func _on_delete_pressed(
 	]
 	_delete_input.clear()
 	_delete_dialog.get_ok_button().disabled = true
-	_delete_dialog.popup_centered(Vector2i(620, 300))
+	_delete_dialog.popup_centered(Vector2i(620, 230))
 	_delete_input.grab_focus()
 
 

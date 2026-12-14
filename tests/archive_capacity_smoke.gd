@@ -24,7 +24,7 @@ func _run() -> void:
 		"MenuBackground"
 	) as TextureRect
 	var valley_background: Texture2D = load(
-		"res://assets/images/qianzhu_valley_menu.png"
+		"res://assets/images/cloud_sea.png"
 	) as Texture2D
 	var character_preview: SubViewport = archive_menu.get_node_or_null(
 		"CharacterPreviewViewport"
@@ -42,7 +42,7 @@ func _run() -> void:
 			and menu_background != null
 			and menu_background.texture != null
 			and menu_background.texture.resource_path
-				== "res://assets/images/qianzhu_valley_menu.png"
+				== "res://assets/images/cloud_sea.png"
 			and menu_background.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_COVERED,
 		"Archive capacity controls are missing."
 	):
@@ -51,10 +51,24 @@ func _run() -> void:
 		valley_background != null
 			and valley_background.get_width() == 1672
 			and valley_background.get_height() == 941,
-		"High-resolution Qianzhu valley background did not import correctly."
+		"High-resolution cloud sea background did not import correctly."
 	):
 		return
 	if not _require(character_preview != null, "Character preview viewport is missing."):
+		return
+	var toggle := archive_menu.find_child("ModelToggle", true, false) as Button
+	var portrait := character_preview.get_parent() as SubViewportContainer
+	if not _require(toggle != null and not portrait.visible, "Model covers the menu illustration."):
+		return
+	toggle.button_pressed = true
+	if not _require(
+		portrait.visible and menu_background.texture.resource_path == "res://assets/images/dusk_panorama.png",
+		"Model view did not switch to the mountain panorama."
+	):
+		return
+	toggle.button_pressed = false
+	if not _require(not portrait.visible and menu_background.texture == valley_background,
+		"Returning to the illustration left the model or panorama visible."):
 		return
 	if not _require(
 		character_preview.transparent_bg,

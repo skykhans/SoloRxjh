@@ -347,12 +347,14 @@ func _enter_scene(scene: Node) -> void:
 func _return_to_archive_menu() -> void:
 	if app_state != AppState.IN_GAME:
 		return
-	if _active_scene != null and _active_scene.has_method("save_before_exit"):
+	var should_refresh: bool = _active_scene != null and _active_scene.has_method("save_before_exit")
+	if should_refresh:
 		_active_scene.call("save_before_exit")
 	_active_scene.queue_free()
 	_active_scene = null
 	_archive_menu.show()
-	_archive_menu.call("_refresh_profiles", true)
+	if should_refresh:
+		_archive_menu.call("_refresh_profiles", true)
 	app_state = AppState.MAIN_MENU
 
 

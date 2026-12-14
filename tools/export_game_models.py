@@ -3,6 +3,7 @@ Run: blender --background --factory-startup --python tools/export_game_models.py
 """
 from pathlib import Path
 import math
+import runpy
 import bpy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -258,6 +259,7 @@ def beast(name, kind):
 
 human("fang_chen")
 human("cao_bin",True)
+runpy.run_path(str(ROOT / "tools/character_mesh.py"), run_name="__main__")
 beast("boar","boar")
 beast("mountain_wolf","wolf")
 beast("bamboo_beast","boss")

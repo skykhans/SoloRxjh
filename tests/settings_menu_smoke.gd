@@ -16,6 +16,7 @@ func _run() -> void:
 	if not _require(archive_menu != null, "Application did not build its archive menu."):
 		return
 	var settings_dialog: ConfirmationDialog = archive_menu.get("_settings_dialog")
+	var settings_note: Label = archive_menu.get("_settings_note")
 	var controls: Dictionary = archive_menu.get("_settings_controls")
 	if not _require(
 		settings_dialog != null
@@ -100,7 +101,7 @@ func _run() -> void:
 	settings_dialog.get_ok_button().pressed.emit()
 	await process_frame
 	if not _require(
-		settings_dialog.visible and settings_dialog.dialog_text.contains("window_resolution")
+		settings_dialog.visible and settings_note.text.contains("window_resolution")
 			and archive_menu.get("_settings_values")["window_resolution"] == [1366, 768]
 			and application.get("_session_settings") == world_settings,
 		"World settings lost the rejected draft or hid the error."
@@ -178,7 +179,7 @@ func _run() -> void:
 		"An invalid runtime setting changed session state or persisted to its profile."
 	):
 		return
-	if not _require(settings_dialog.visible and settings_dialog.dialog_text.contains("window_resolution"),
+	if not _require(settings_dialog.visible and settings_note.text.contains("window_resolution"),
 		"The profile settings dialog did not show the validation error."
 	):
 		return

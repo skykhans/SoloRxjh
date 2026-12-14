@@ -5,7 +5,9 @@ signal exit_requested
 const PLAYER_MODEL_PATH: String = "res://assets/models/characters/fang_chen.glb"
 const TARGET_MODEL_PATH: String = "res://assets/models/characters/bamboo_beast.glb"
 const BAMBOO_MODEL_PATH: String = "res://assets/models/characters/linglong_bamboo.glb"
+const UI := preload("res://scripts/dusk_theme.gd")
 const FONT_PATH: String = "res://assets/fonts/NotoSansCJKsc-Regular.otf"
+const LANDSCAPE := preload("res://scripts/gameplay/mountain_landscape.gd")
 const GROUND_SHADER_PATH: String = "res://assets/shaders/training_yard_ground.gdshader"
 const FANG_CHEN_VISUAL_STYLE: Script = preload(
 	"res://scripts/fang_chen_visual_style.gd"
@@ -16,12 +18,12 @@ const ATTACK_RECOVERY_SECONDS: float = 0.5
 const DODGE_SECONDS: float = 0.24
 const PLAYER_AREA_LIMIT: float = 31.0
 
-const COLOR_TEXT: Color = Color("#edf1e9")
-const COLOR_MUTED: Color = Color("#a9b8ad")
-const COLOR_ACCENT: Color = Color("#77d3b1")
+const COLOR_TEXT: Color = UI.TEXT
+const COLOR_MUTED: Color = UI.MUTED
+const COLOR_ACCENT: Color = UI.GOLD
 const COLOR_HEALTH: Color = Color("#cf755e")
 const COLOR_MANA: Color = Color("#719bc2")
-const COLOR_PANEL: Color = Color("#17211ddc")
+const COLOR_PANEL: Color = UI.PANEL
 
 var _player: CharacterBody3D
 var _player_visual: Node3D
@@ -41,8 +43,8 @@ var _attack_cooldown: float = 0.0
 var _action_animation_timer: float = 0.0
 var _dodge_timer: float = 0.0
 var _dodge_direction: Vector3 = Vector3.ZERO
-var _camera_yaw: float = 0.0
-var _camera_pitch: float = 0.23
+var _camera_yaw: float = 0.24
+var _camera_pitch: float = 0.10
 var _camera_distance: float = 7.0
 var camera_distance: float:
 	get:
@@ -137,10 +139,8 @@ func _physics_process(delta: float) -> void:
 	_update_player_animation(direction.length_squared() > 0.0)
 
 
-func _process(delta: float) -> void:
+func _process(_delta: float) -> void:
 	_update_camera()
-	if _target_label != null and _target_label.visible:
-		_target_label.look_at(_camera.global_position, Vector3.UP)
 
 
 func _notification(what: int) -> void:
@@ -184,36 +184,8 @@ func _handle_mouse_button(event: InputEventMouseButton) -> void:
 
 
 func _build_environment() -> void:
-	var world_environment: WorldEnvironment = WorldEnvironment.new()
-	world_environment.name = "WorldEnvironment"
-	var environment: Environment = Environment.new()
-	var sky: Sky = Sky.new()
-	environment.background_mode = Environment.BG_SKY
-	environment.sky = sky
-	var sky_material: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
-	sky_material.sky_top_color = Color("#6e91a0")
-	sky_material.sky_horizon_color = Color("#c7d4c4")
-	sky_material.ground_bottom_color = Color("#465a4c")
-	sky_material.ground_horizon_color = Color("#a2ad91")
-	sky_material.sun_angle_max = 18.0
-	sky.sky_material = sky_material
-	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("#b8c9bb")
-	environment.ambient_light_energy = 0.55
-	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	world_environment.environment = environment
-	add_child(world_environment)
-
-	var sun: DirectionalLight3D = DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-43.0, -28.0, 0.0)
-	sun.light_color = Color("#ffe1bb")
-	sun.light_energy = 1.25
-	sun.shadow_enabled = true
-	add_child(sun)
-
+	LANDSCAPE.build(self, Vector3(0, 0, -20), "泫勃演武场", 37.5)
 	_add_ground()
-	_add_path()
-	_add_training_gate()
 	_add_bamboo()
 	_add_rocks()
 	_add_pool()
@@ -244,47 +216,6 @@ func _add_ground() -> void:
 	add_child(ground)
 
 
-func _add_path() -> void:
-	var path_colors: Array[Color] = [
-		Color("#8d8f79"),
-		Color("#a29b7b"),
-		Color("#777f6d"),
-		Color("#9a987c"),
-	]
-	for index: int in range(18):
-		var stone: MeshInstance3D = MeshInstance3D.new()
-		var mesh: BoxMesh = BoxMesh.new()
-		mesh.size = Vector3(1.3 + float(index % 3) * 0.22, 0.12, 0.82)
-		stone.mesh = mesh
-		stone.material_override = _material(path_colors[index % path_colors.size()], 0.88)
-		stone.position = Vector3(
-			sin(float(index) * 1.7) * 0.22,
-			0.07,
-			-1.3 - float(index) * 1.0
-		)
-		stone.rotation.y = sin(float(index)) * 0.08
-		add_child(stone)
-
-
-func _add_training_gate() -> void:
-	var dark_wood: StandardMaterial3D = _material(Color("#382c26"), 0.83)
-	var vermilion: StandardMaterial3D = _material(Color("#8c4738"), 0.8)
-	_add_box(Vector3(0.0, 2.0, -20.0), Vector3(0.45, 4.0, 0.45), dark_wood)
-	_add_box(Vector3(5.4, 2.0, -20.0), Vector3(0.45, 4.0, 0.45), dark_wood)
-	_add_box(Vector3(2.7, 4.0, -20.0), Vector3(6.4, 0.55, 0.7), vermilion)
-	_add_box(Vector3(2.7, 3.35, -20.0), Vector3(5.2, 0.25, 0.45), dark_wood)
-
-	var sign: Label3D = Label3D.new()
-	sign.text = "泫勃演武场"
-	sign.font = load(FONT_PATH) as Font
-	sign.font_size = 64
-	sign.pixel_size = 0.008
-	sign.position = Vector3(2.7, 4.65, -19.55)
-	sign.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sign.modulate = Color("#f2dba7")
-	add_child(sign)
-
-
 func _add_bamboo() -> void:
 	var bamboo_scene: PackedScene = load(BAMBOO_MODEL_PATH) as PackedScene
 	if bamboo_scene == null:
@@ -312,7 +243,7 @@ func _add_bamboo() -> void:
 			return
 		bamboo.position = positions[index]
 		bamboo.rotation.y = float(index) * 0.71
-		bamboo.scale = Vector3.ONE * (0.82 + float(index % 3) * 0.1)
+		bamboo.scale = Vector3(0.6, 1, 0.6) * (0.82 + float(index % 3) * 0.1)
 		add_child(bamboo)
 
 
@@ -445,6 +376,7 @@ func _build_training_target() -> void:
 
 	_target_label = Label3D.new()
 	_target_label.name = "TargetName"
+	_target_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	_target_label.text = "竹熊 · 演练目标"
 	_target_label.font = load(FONT_PATH) as Font
 	_target_label.font_size = 40
@@ -462,12 +394,12 @@ func _build_hud() -> void:
 	var root: Control = Control.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_PASS
+	root.theme = UI.make(16)
 	canvas.add_child(root)
 
 	var status_panel: PanelContainer = PanelContainer.new()
 	status_panel.position = Vector2(28.0, 26.0)
 	status_panel.custom_minimum_size = Vector2(300.0, 92.0)
-	status_panel.add_theme_stylebox_override("panel", _panel_style())
 	root.add_child(status_panel)
 
 	var status_content: VBoxContainer = VBoxContainer.new()
@@ -496,6 +428,8 @@ func _build_hud() -> void:
 	_target_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_target_title.add_theme_color_override("font_color", COLOR_TEXT)
 	_target_title.add_theme_font_size_override("font_size", 18)
+	_target_title.add_theme_color_override("font_outline_color", COLOR_PANEL)
+	_target_title.add_theme_constant_override("outline_size", 6)
 	target_box.add_child(_target_title)
 	_target_bar = ProgressBar.new()
 	_target_bar.custom_minimum_size = Vector2(330.0, 12.0)
@@ -510,16 +444,12 @@ func _build_hud() -> void:
 	return_button.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	return_button.custom_minimum_size = Vector2(126.0, 44.0)
 	return_button.pressed.connect(_request_exit)
-	return_button.add_theme_stylebox_override("normal", _button_style(Color("#263a34")))
-	return_button.add_theme_stylebox_override("hover", _button_style(Color("#38594c")))
-	return_button.add_theme_color_override("font_color", COLOR_TEXT)
 	root.add_child(return_button)
 
 	var hotbar: PanelContainer = PanelContainer.new()
 	hotbar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hotbar.position = Vector2(-320.0, -92.0)
 	hotbar.custom_minimum_size = Vector2(640.0, 64.0)
-	hotbar.add_theme_stylebox_override("panel", _panel_style())
 	root.add_child(hotbar)
 	var hotbar_content: HBoxContainer = HBoxContainer.new()
 	hotbar_content.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -947,16 +877,6 @@ func _request_exit() -> void:
 	exit_requested.emit()
 
 
-func _add_box(position: Vector3, size: Vector3, material: Material) -> void:
-	var box: MeshInstance3D = MeshInstance3D.new()
-	var mesh: BoxMesh = BoxMesh.new()
-	mesh.size = size
-	box.mesh = mesh
-	box.material_override = material
-	box.position = position
-	add_child(box)
-
-
 func _material(color: Color, roughness: float) -> StandardMaterial3D:
 	var material: StandardMaterial3D = StandardMaterial3D.new()
 	material.albedo_color = color
@@ -964,28 +884,8 @@ func _material(color: Color, roughness: float) -> StandardMaterial3D:
 	return material
 
 
-func _panel_style() -> StyleBoxFlat:
-	var style: StyleBoxFlat = StyleBoxFlat.new()
-	style.bg_color = COLOR_PANEL
-	style.set_corner_radius_all(4)
-	style.content_margin_left = 12.0
-	style.content_margin_right = 12.0
-	style.content_margin_top = 9.0
-	style.content_margin_bottom = 9.0
-	return style
-
-
 func _bar_style(color: Color) -> StyleBoxFlat:
 	var style: StyleBoxFlat = StyleBoxFlat.new()
 	style.bg_color = color
 	style.set_corner_radius_all(2)
-	return style
-
-
-func _button_style(color: Color) -> StyleBoxFlat:
-	var style: StyleBoxFlat = StyleBoxFlat.new()
-	style.bg_color = color
-	style.set_corner_radius_all(4)
-	style.content_margin_left = 12.0
-	style.content_margin_right = 12.0
 	return style
