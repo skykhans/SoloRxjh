@@ -123,8 +123,8 @@ func _run() -> void:
 	var m0_body: CharacterBody3D = monsters[0]["body"]
 	player.global_position = m0_body.global_position + Vector3(0.0, 0.0, 1.8)
 	var mp_before := pc.mp
-	world.call("_perform_active_skill")
-	if not _require(pc.mp < mp_before and world.get("_skill_cd") > 0.0, "Active skill Q did not consume MP or start cooldown."):
+	world.call("_on_hotbar_action", "skill_1")
+	if not _require(pc.mp < mp_before and world.call("_skill_cooldown", pc.skill) > 0.0, "Active skill Q did not consume MP or start cooldown."):
 		return
 	while monsters[0]["hp"] > 0:
 		world.set("_attack_cd", 0.0)
@@ -242,8 +242,8 @@ func _run() -> void:
 	if not _require(pc.bounty_quest["status"] == "in_progress", "Bounty quest did not start."):
 		return
 	var wolf_hp_before := int(monsters[4]["hp"])
-	world.call("_perform_skill_2")
-	if not _require(int(monsters[4]["hp"]) < wolf_hp_before and world.get("_skill_2_cd") > 0.0, "Skill_2 did not damage wolf boss or start cooldown."):
+	world.call("_on_hotbar_action", "skill_2")
+	if not _require(int(monsters[4]["hp"]) < wolf_hp_before and world.call("_skill_cooldown", pc.skill_2) > 0.0, "Skill_2 did not damage wolf boss or start cooldown."):
 		return
 	while monsters[4]["hp"] > 0:
 		world.set("_attack_cd", 0.0)
@@ -332,9 +332,9 @@ func _run() -> void:
 	var qz_m3_body: CharacterBody3D = qz_monsters[3]["body"]
 	player.global_position = qz_m3_body.global_position + Vector3(0.0, 0.0, 2.0)
 	var qz_m3_hp_before := int(qz_monsters[3]["hp"])
-	world.call("_perform_skill_3")
+	world.call("_on_hotbar_action", "skill_3")
 	if not _require(
-		int(qz_monsters[3]["hp"]) < qz_m3_hp_before and world.get("_skill_3_cd") > 0.0,
+		int(qz_monsters[3]["hp"]) < qz_m3_hp_before and world.call("_skill_cooldown", pc.skill_3) > 0.0,
 		"Skill_3 did not damage target or start cooldown."
 	):
 		return
@@ -418,13 +418,13 @@ func _run() -> void:
 		return
 	ui.close_panel()
 
-	# 6h. Verify martial merit from Boss, advance to rank 4 (ascended), and check merit title
+	# 6h. Verify martial merit from Boss, advance to rank 4, and check merit title
 	if not _require(pc.martial_merit >= 120 and pc.merit_title() == "江湖新秀", "Martial merit or title mismatch."):
 		return
 	world.call("_on_advance_rank_4")
 	if not _require(
-		pc.rank == 4 and pc.skill_4.get("id") == "ascended_lawful_sword",
-		"Rank 4 ascended advancement failed (lv=%d, merit=%d)." % [pc.level, pc.martial_merit]
+		pc.rank == 4 and pc.skill_4.get("id") == "advanced_lawful_sword_r4",
+		"Rank 4 advancement failed (lv=%d, merit=%d)." % [pc.level, pc.martial_merit]
 	):
 		return
 
@@ -473,7 +473,7 @@ func _run() -> void:
 	if not _require(is_equal_approx(world.camera_distance, 10.5), "In-game settings hot-reload did not update camera_distance."):
 		return
 
-	# 6l. Test enhance seal/transfer, weapon true promotion, and rank 5 ascension
+	# 6l. Test enhance seal/transfer, weapon true promotion, and rank 5 advancement
 	world.call("_on_seal_enhance")
 	if not _require(pc.stored_enhance_level == 1 and pc.equipment_enhance["weapon"] == 0, "Sealing weapon enhance failed."):
 		return
@@ -490,7 +490,7 @@ func _run() -> void:
 	pc.grant_xp(1000)
 	pc.grant_merit(100)
 	world.call("_on_advance_higher_rank")
-	if not _require(pc.rank == 5 and pc.skill_4.get("id") == "ascended_lawful_r5", "Rank 5 advancement failed."):
+	if not _require(pc.rank == 5 and pc.skill_4.get("id") == "advanced_lawful_sword_r5", "Rank 5 advancement failed."):
 		return
 
 	# 7. Save, exit to archive menu, and reload from disk in a fresh repository
@@ -529,7 +529,7 @@ func _run() -> void:
 			and reloaded_ps["martial_merit"] >= 200
 			and reloaded_ps["route"] == "lawful"
 			and reloaded_ps["skill_3"]["id"] == "adv02_lawful_sword"
-			and reloaded_ps["skill_4"]["id"] == "ascended_lawful_r5"
+			and reloaded_ps["skill_4"]["id"] == "advanced_lawful_sword_r5"
 			and reloaded_ps["sect"]["name"] == "琉璃剑宗"
 			and reloaded_ps["sect"]["contribution"] == 10
 			and reloaded_ps["training_gate_best_kills"] >= 1
@@ -560,6 +560,106 @@ func _run() -> void:
 		return
 	if not _require(reloaded_world.get("_player_visual").scene_file_path == "res://assets/models/characters/blossom.glb",
 		"Reloading the saved character changed the body model."):
+		return
+
+	# Learn through the catalog and read the committed profile before a manual save.
+	var learner: PlayableCharacter = reloaded_world.get("_pc")
+	if not _require(learner.practice > 0, "Monster practice did not persist"):
+		return
+	learner.apply_customization_draft({"level": 10, "silver": 2000})
+	learner.grant_practice(1000)
+	var practice_before := learner.practice
+	var book: XuanboWorldUI = reloaded_world.get("_ui")
+	var training_id: String = PlayableCharacter.MARTIAL.by_class.sword[0].id
+	reloaded_world.call("_on_train_skill", training_id, 1)
+	if not _require(learner.practice == practice_before and learner.trained_phases.is_empty(), "Learning during challenge"):
+		return
+	reloaded_world.call("_travel_to_map", "xuanbo_world")
+	book.open_panel("ordinary", learner)
+	await process_frame
+	var buttons: Array = book.get("_panel_body").find_children("*", "Button", true, false)
+	var learn: Button = buttons[3]
+	if not _require(learn.text == "学习" and not learn.disabled, "Training button unavailable"):
+		return
+	learn.pressed.emit()
+	var trained: Dictionary = fresh_repo.list_profiles().profiles[0].selection.character
+	var loaded: PlayableCharacter = PlayableCharacter.from_profile_record(trained).character
+	if not _require(loaded.trained_phases.get(training_id) == 1 and loaded.practice == practice_before - 1000 and loaded.silver == 1000 and loaded.assign_skill_slot(1, training_id).ok, "Learned skill and payment were not saved together"):
+		return
+
+	# Verify earning progress, obtaining an actual book, and upgrading in separate saves.
+	learner.apply_customization_draft({"level": 116, "rank": 6, "route": "lawful", "silver": 1511500, "practice": 132250, "xp": 0})
+	var higher_id := "ascended_sword_righteous_23509d7aa225"
+	reloaded_world.call("_on_ascension_exchange", "buy", 1, higher_id)
+	if not _require(learner.silver == 1511500, "Remote book purchase"):
+		return
+	reloaded_world.call("_travel_to_map", "training_nanlin_09")
+	learner.ascension_exp = 9500
+	reloaded_world.call("_apply_damage_to_monster", 0, 99999, false)
+	reloaded_world.call("_on_monster_killed", reloaded_world.get("_monsters")[0])
+	if not _require(learner.ascension_exp == 0 and learner.unclaimed_heavenly_stones == 1, "Training kill not credited exactly once"):
+		return
+	reloaded_world.call("_travel_to_map", "xuanbo_world")
+	reloaded_world.get("_player").global_position = Vector3(0, 0, 6.5)
+	reloaded_world.call("_perform_interact")
+	await process_frame
+	if not _require(book.get_current_panel_id() == "manual_vendor" and _click_book_button(book, "《万蛟蚕魂嗔武功秘传》"), "Master vendor unavailable"):
+		return
+	book.open_panel("ascension", learner)
+	for label: String in ["领取天机石", "转为升天点", "研读", "升至 2 阶"]:
+		await process_frame
+		if not _require(_click_book_button(book, label), "Missing ascension button " + label):
+			return
+	var upgraded: Dictionary = fresh_repo.list_profiles().profiles[0].selection.character
+	loaded = PlayableCharacter.from_profile_record(upgraded).character
+	if not _require(loaded.trained_phases.get(higher_id) == 2 and loaded.ascension_invested.get(higher_id) == 1 and loaded.silver == 0 and loaded.ascension_points == 0 and loaded.unclaimed_heavenly_stones == 0 and loaded.get_item_quantity("manual_" + higher_id) == 0 and loaded.get_item_quantity(PlayableCharacter.STONE) == 0, "Ascension save lost or duplicated items or points"):
+		return
+
+	learner.silver = PlayableCharacter.RESET_PRICE
+	reloaded_world.call("_on_ascension_exchange", "buy_token", 1, "")
+	if not _require(learner.get_item_quantity(PlayableCharacter.RESET_TOKEN) == 0, "Remote reset purchase"):
+		return
+	reloaded_world.call("_travel_to_map", "nanlin_forest")
+	reloaded_world.get("_player").global_position = Vector3(4.5, 0, 11)
+	reloaded_world.call("_perform_interact")
+	await process_frame
+	if not _require(book.get_current_panel_id() == "reset_vendor" and _click_book_button(book, "购买 1 张"), "Reset vendor unavailable"):
+		return
+	book.open_panel("ascension", learner)
+	await process_frame
+	if not _require(_click_book_button(book, "初始化预览") and learner.trained_phases[higher_id] == 2 and learner.get_item_quantity(PlayableCharacter.RESET_TOKEN) == 1, "Preview consumed item"):
+		return
+	await process_frame
+	if not _require(_click_book_button(book, "确认初始化"), "Reset confirmation missing"):
+		return
+	loaded = PlayableCharacter.from_profile_record(fresh_repo.list_profiles().profiles[0].selection.character).character
+	if not _require(loaded.trained_phases[higher_id] == 1 and loaded.trained_phases[training_id] == 1 and loaded.ascension_invested.is_empty() and loaded.silver == 0 and loaded.ascension_points == 0 and loaded.get_item_quantity(PlayableCharacter.RESET_TOKEN) == 0 and loaded.get_item_quantity(PlayableCharacter.STONE) == 1, "Reset did not persist as one transaction"):
+		return
+
+	learner.apply_customization_draft({"level": 160, "rank": 11, "route": "lawful", "silver": 6100000, "qigong_points": 2})
+	var passive := "qigong_sword_8281ed099137"
+	reloaded_world.call("_on_qigong_training", "book", passive, {})
+	if not _require(learner.silver == 6100000, "Remote qigong book purchase"):
+		return
+	reloaded_world.call("_travel_to_map", "xuanbo_world")
+	reloaded_world.get("_player").global_position = Vector3(0, 0, 6)
+	reloaded_world.call("_perform_interact")
+	for label: String in ["购买气功秘籍", "《剑客·精金百炼气功秘传》", "查看职业气功", "研读 《剑客·精金百炼气功秘传》", "加点 +1 · 精金百炼"]:
+		await process_frame
+		if not _require(_click_book_button(book, label), "Missing qigong button " + label):
+			return
+	loaded = PlayableCharacter.from_profile_record(fresh_repo.list_profiles().profiles[0].selection.character).character
+	if not _require(loaded.qigong_points == 1 and loaded.qigong_allocations.get(passive) == 1 and loaded.silver == 100000, "Qigong learning did not persist"):
+		return
+	book.close_panel()
+	reloaded_world.get("_player").global_position = Vector3(0, 0, 16)
+	reloaded_world.call("_perform_interact")
+	for label: String in ["购买长白山参", "洗点预览", "确认洗点"]:
+		await process_frame
+		if not _require(_click_book_button(book, label), "Missing respec button " + label):
+			return
+	loaded = PlayableCharacter.from_profile_record(fresh_repo.list_profiles().profiles[0].selection.character).character
+	if not _require(loaded.qigong_points == 3 and loaded.qigong_allocations.is_empty() and loaded.qigong_manuals.has("manual_" + passive) and loaded.silver == 0 and loaded.get_item_quantity(PlayableCharacter.GINSENG) == 0 and loaded.trained_phases[higher_id] == 1, "Respec lost prior points, books or martial stage"):
 		return
 
 	# 8. Test creating a second character, switching back, and deleting via ArchiveMenu UI
@@ -600,6 +700,14 @@ func _run() -> void:
 	await process_frame
 	print("E2E playable loop smoke test passed.")
 	quit(0)
+
+
+func _click_book_button(book: XuanboWorldUI, label: String) -> bool:
+	for button: Button in book.get("_panel_body").find_children("*", "Button", true, false):
+		if button.text.begins_with(label) and not button.disabled:
+			button.pressed.emit()
+			return true
+	return false
 
 
 func _require(condition: bool, message: String) -> bool:

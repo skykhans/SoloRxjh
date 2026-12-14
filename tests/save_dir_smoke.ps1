@@ -1,4 +1,4 @@
-param(
+﻿param(
 	[Parameter(Mandatory = $true)]
 	[string]$Godot
 )
@@ -13,7 +13,9 @@ if ($LASTEXITCODE -ne 0 -or $versionOutput.Trim() -ne "4.7.2.stable.official.ed1
 $testRoot = Join-Path $env:TEMP ("SoloRxjh-save-dir-" + [guid]::NewGuid().ToString("N"))
 $overrideRoot = Join-Path $testRoot "override"
 $defaultRoot = Join-Path $testRoot "default-local-app-data"
-$relativeOverrideRoot = [System.IO.Path]::GetRelativePath($projectPath, $overrideRoot)
+$projUri = New-Object System.Uri(($projectPath.TrimEnd('\', '/') + '\'))
+$overrideUri = New-Object System.Uri($overrideRoot)
+$relativeOverrideRoot = [System.Uri]::UnescapeDataString($projUri.MakeRelativeUri($overrideUri).ToString()).Replace('/', '\')
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 $originalLocalAppData = $env:LOCALAPPDATA
 
@@ -38,18 +40,28 @@ try {
 		throw "The LOCALAPPDATA default directory was used despite --save-dir."
 	}
 
+	$prevPref = $ErrorActionPreference
+	$ErrorActionPreference = "Continue"
 	$missingPathOutput = & $godotPath --headless --path $projectPath -- --save-dir 2>&1 | Out-String
-	if ($LASTEXITCODE -eq 0 -or $missingPathOutput -notmatch "--save-dir 缺少") {
+	$missingRc = $LASTEXITCODE
+	$ErrorActionPreference = $prevPref
+	if ($missingRc -eq 0 -or $missingPathOutput -notmatch "--save-dir 缺少") {
 		throw "A missing --save-dir value was not rejected:`n$missingPathOutput"
 	}
 
+	$ErrorActionPreference = "Continue"
 	$duplicateOutput = & $godotPath --headless --path $projectPath -- --save-dir $overrideRoot --save-dir $defaultRoot 2>&1 | Out-String
-	if ($LASTEXITCODE -eq 0 -or $duplicateOutput -notmatch "启动参数重复") {
+	$dupRc = $LASTEXITCODE
+	$ErrorActionPreference = $prevPref
+	if ($dupRc -eq 0 -or $duplicateOutput -notmatch "启动参数重复") {
 		throw "A duplicate --save-dir was not rejected:`n$duplicateOutput"
 	}
 
+	$ErrorActionPreference = "Continue"
 	$unknownOutput = & $godotPath --headless --path $projectPath -- --unsupported 2>&1 | Out-String
-	if ($LASTEXITCODE -eq 0 -or $unknownOutput -notmatch "不支持的启动参数") {
+	$unkRc = $LASTEXITCODE
+	$ErrorActionPreference = $prevPref
+	if ($unkRc -eq 0 -or $unknownOutput -notmatch "不支持的启动参数") {
 		throw "An unknown startup argument was not rejected:`n$unknownOutput"
 	}
 

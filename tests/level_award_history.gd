@@ -90,8 +90,43 @@ func _initialize() -> void:
 	if not _assert(rejected.get("ok") == false, "Malformed span coverage was accepted."):
 		return
 
+	if not _check_playable_awards():
+		return
 	print("Level award history tests passed.")
 	quit(0)
+
+
+func _check_playable_awards() -> bool:
+	var created := PlayableCharacter.create_new({
+		"character_id": "award_test", "name": "修行弟子", "class_id": "sword",
+		"appearance": {"body_type": "male", "skin_tone_id": "ivory", "hairstyle_id": "high_knot", "outfit_palette_id": "indigo"},
+		"created_at_utc": "2026-12-14T00:00:00Z",
+	})
+	if not _assert(created.ok, str(created.get("error", ""))):
+		return false
+	var pc: PlayableCharacter = created.character
+	pc.grant_xp(655500)
+	if not _assert(pc.level == 115 and pc.qigong_points == 194 and pc.ascension_points == 0, "Before ascension awards"):
+		return false
+	pc.apply_customization_draft({"rank": 6, "route": "lawful"})
+	var gained := pc.grant_xp(1000000)
+	if not _assert(pc.level == 180 and pc.qigong_points == 389 and pc.ascension_points == 65 and gained.credited == 955500, "Crossing the cap after ascension"):
+		return false
+	if not _assert(pc.grant_xp(100).credited == 0 and pc.xp == 0 and pc.grant_practice(10).credited == 10, "Cap should only stop XP"):
+		return false
+	var saved := pc.to_profile_record()
+	var restored: PlayableCharacter = PlayableCharacter.from_profile_record(saved).character
+	restored.apply_customization_draft({"level": 179})
+	var replay := restored.grant_xp(17900)
+	if not _assert(restored.level == 180 and replay.ascension_points == 0 and restored.ascension_points == 65 and restored.qigong_points == 389, "Repeated level credited twice"):
+		return false
+	saved.playable_state.level_award_history.level_award_spans[1].ascension_points_awarded = 66
+	if not _assert(not PlayableCharacter.from_profile_record(saved).ok, "Invalid award history accepted"):
+		return false
+	saved.playable_state.erase("level_award_history")
+	saved.playable_state.erase("ascension_points")
+	var legacy: PlayableCharacter = PlayableCharacter.from_profile_record(saved).character
+	return _assert(legacy.level_award_history.covered_level == 180 and legacy.ascension_points == 0 and legacy.qigong_points == 389, "Legacy points were reissued")
 
 
 func _load_contract(path: String) -> Dictionary:

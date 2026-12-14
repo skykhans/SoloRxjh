@@ -3,7 +3,16 @@ extends Node3D
 signal exit_requested
 signal settings_requested
 
+# docs/reference/地图NPC与怪物.md 的首领名称和等级。
+const REGION_BOSSES := {
+	"huxia_valley": {"name": "真魔剑郎", "level": 130},
+	"yanfei_city": {"name": "飞刀血魔", "level": 150},
+	"jianhuang_sanctuary": {"name": "魔灵鬼魔", "level": 160},
+	"anmi_village": {"name": "东陵七结 九阳厚", "level": 170},
+}
+
 const PORTRAIT := preload("res://scripts/character_portrait.gd")
+const CONFIG_LOADER := preload("res://scripts/config_loader.gd")
 const CAO_BIN_MODEL_PATH := "res://assets/models/characters/cao_bin.glb"
 const BOAR_MODEL_PATH := "res://assets/models/characters/boar.glb"
 const BAMBOO_BEAST_MODEL_PATH := "res://assets/models/characters/bamboo_beast.glb"
@@ -48,10 +57,14 @@ var _move_destination: Vector3 = Vector3.ZERO
 var _has_move_destination: bool = false
 
 var _attack_cd: float = 0.0
-var _skill_cd: float = 0.0
-var _skill_2_cd: float = 0.0
-var _skill_3_cd: float = 0.0
-var _skill_4_cd: float = 0.0
+var _skill_cooldowns: Dictionary:
+	get:
+		return _pc.skill_cooldowns
+const BOW_ATTACK := {"range": 18.0, "projectile_speed_mm_per_second": 16000, "projectile_radius_mm": 100,
+	"windup_steps": 18, "hit_offsets_in_active_steps": [0], "recovery_steps": 23, "handler": "normal_bow"}
+enum DamageKind { DIRECT, SECONDARY_ARROW, BLEED }
+var _cast := {}
+var _projectiles: Array[Dictionary] = []
 var _action_anim_timer: float = 0.0
 var _dodge_timer: float = 0.0
 var _dodge_dir: Vector3 = Vector3.ZERO
@@ -71,6 +84,11 @@ var _pet_node: Node3D
 var _pet_assist_cd: float = 0.0
 var _map_content_root: Node3D
 var _current_map_id: String = "xuanbo_world"
+var _official_map_names: Dictionary = {}
+const TradeSession := preload("res://scripts/gameplay/player_trade_session.gd")
+var _lan_manager: TradeSession
+var _lan_sync_timer: float = 0.0
+var _remote_player_nodes: Dictionary = {}
 var _selected_monster_index: int = -1
 var _audio_players: Dictionary = {}
 var _bgm_player: AudioStreamPlayer
@@ -115,8 +133,12 @@ func _ready() -> void:
 		_pc = fallback["character"]
 
 	_cached_font = load(FONT_PATH) as Font
+	var map_names_res: Dictionary = CONFIG_LOADER.read_object("res://assets/config/map_names.json")
+	if map_names_res.get("ok", false):
+		_official_map_names = map_names_res["data"]
 	var saved_map: String = str(_pc.location.get("map_id", "xuanbo_world"))
-	_current_map_id = saved_map if saved_map in ["xuanbo_world", "qianzhu_ridge", "boss_sanctum", "liuzheng_pass"] else "xuanbo_world"
+	var known_maps := ["xuanbo_world", "qianzhu_ridge", "boss_sanctum", "liuzheng_pass"]
+	_current_map_id = saved_map if (saved_map in known_maps or _official_map_names.has(saved_map)) else "xuanbo_world"
 	_build_environment()
 	_build_player()
 	_build_target_ring()
@@ -133,6 +155,8 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_update_camera()
 	_refresh_hud()
+	if _lan_manager.busy():
+		_ui.open_panel("lan", _pc)
 	_ui.add_log("欢迎来到%s，%s！" % [
 		_map_display_name(_current_map_id),
 		_pc.identity.get("name", "少侠"),
@@ -141,14 +165,19 @@ func _ready() -> void:
 
 func _physics_process(delta: float) -> void:
 	_attack_cd = maxf(0.0, _attack_cd - delta)
-	_skill_cd = maxf(0.0, _skill_cd - delta)
-	_skill_2_cd = maxf(0.0, _skill_2_cd - delta)
-	_skill_3_cd = maxf(0.0, _skill_3_cd - delta)
-	_skill_4_cd = maxf(0.0, _skill_4_cd - delta)
+	for id: String in _skill_cooldowns.keys():
+		_skill_cooldowns[id] -= delta
+		if _skill_cooldowns[id] < 0.000001:
+			_skill_cooldowns.erase(id)
+	_tick_ascension_effects()
+	if _pc.identity.class_id == "mei_liuzhen":
+		_pc.tick_barrier()
+	if not _cast.is_empty() or not _projectiles.is_empty():
+		_tick_martial()
 	_pet_assist_cd = maxf(0.0, _pet_assist_cd - delta)
 	_action_anim_timer = maxf(0.0, _action_anim_timer - delta)
 
-	if Input.is_action_just_pressed("dodge") and not _ui.is_panel_open() and not _ui.is_chat_focused():
+	if not _lan_manager.busy() and Input.is_action_just_pressed("dodge") and not _ui.is_panel_open() and not _ui.is_chat_focused():
 		_begin_dodge()
 	if _dodge_timer > 0.0:
 		_dodge_timer = maxf(0.0, _dodge_timer - delta)
@@ -182,6 +211,13 @@ func _physics_process(delta: float) -> void:
 	if _player.velocity.length_squared() > 0.001:
 		_sync_pc_location()
 		_hud_dirty = true
+	if _lan_manager != null and _lan_manager.mode != "offline":
+		_lan_sync_timer += delta
+		if _lan_sync_timer >= 0.07:
+			_lan_sync_timer = 0.0
+			_lan_manager.sync_local_state(_current_map_id, _player.global_position, _player_visual.rotation.y, _pc.level, _pc.rank)
+			if _lan_manager.mode == "host":
+				_lan_manager.sync_monster_states(_current_map_id, _serialize_monster_states())
 
 
 func _process(delta: float) -> void:
@@ -215,6 +251,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("close_or_pause") and _ui.is_panel_open():
 		_ui.close_panel()
 		get_viewport().set_input_as_handled()
+		return
+	if _lan_manager.busy():
 		return
 	if event.is_action_pressed("open_character"):
 		_ui.open_panel("character", _pc)
@@ -263,19 +301,19 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("skill_1"):
-		_perform_active_skill()
+		_perform_skill(_pc.skill)
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("skill_2"):
-		_perform_skill_2()
+		_perform_skill(_pc.skill_2)
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("skill_3"):
-		_perform_skill_3()
+		_perform_skill(_pc.skill_3)
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("skill_4"):
-		_perform_skill_4()
+		_perform_skill(_pc.skill_4)
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("interact") or event.is_action_pressed("pickup"):
@@ -344,7 +382,7 @@ func _restore_player_location() -> void:
 
 
 func _compute_move_direction() -> Vector3:
-	if _ui.is_panel_open() or _ui.is_chat_focused():
+	if not _cast.is_empty() or _lan_manager.busy() or _ui.is_panel_open() or _ui.is_chat_focused():
 		return Vector3.ZERO
 	var movement := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	if movement.length_squared() > 0.0:
@@ -414,11 +452,31 @@ func _click_world(screen_pos: Vector2) -> void:
 
 
 func _perform_normal_attack() -> void:
-	if _attack_cd > 0.0:
+	if _attack_cd > 0.0 or not _cast.is_empty():
 		return
 	var cid: String = str(_pc.identity.get("class_id", "sword"))
-	var atk_range := 6.0 if cid == "archer" else (5.0 if cid in ["musician", "mei_liuzhen", "dongling_shennv"] else ATTACK_RANGE)
+	var atk_range: float = BOW_ATTACK.range if cid == "archer" else (5.0 if cid in ["musician", "mei_liuzhen", "dongling_shennv"] else ATTACK_RANGE)
+	var grades := _pc.active_qigong()
+	atk_range += (grades.get("bow_effective_range", 0) + grades.get("mei_range_and_base_attack", 0)) / 10.0
+	var effect := _pc.active_ascension_effect()
+	if not effect.is_empty() and _selected_monster_index >= 0:
+		var selected := _monsters[_selected_monster_index]
+		if selected.hp <= 0 or _player.global_position.distance_to(selected.body.global_position) > atk_range:
+			_ui.show_toast("所选目标已失效或超出范围。")
+			return
 	var target_idx := _resolve_attack_target(atk_range)
+	var secondary := -1
+	if target_idx >= 0 and (cid == "archer" or effect.has("normal_extra_mana")):
+		if not _clear_path(_player.global_position, _monsters[target_idx].body.global_position):
+			_ui.show_toast("目标被遮挡。")
+			return
+		if effect.has("secondary_attack_multiplier_bp"):
+			secondary = _secondary_bow_target(target_idx, atk_range)
+		if secondary >= 0 or effect.has("normal_flat_power"):
+			if _pc.mp < effect.normal_extra_mana:
+				_ui.show_toast("强化普攻还需 %d 点内力。" % effect.normal_extra_mana)
+				return
+			_pc.mp -= effect.normal_extra_mana
 	_attack_cd = ATTACK_COOLDOWN
 	_action_anim_timer = 0.35
 	_play_sfx("swing")
@@ -428,161 +486,417 @@ func _perform_normal_attack() -> void:
 		return
 	var eff := _pc.effective_stats()
 	var is_crit := randf() < 0.15
-	var dmg := roundi(float(eff["attack"]) * (1.5 if is_crit else 1.0))
+	var attack := randi_range(eff.attack_low, eff.attack_high)
+	var dmg := roundi((attack + effect.get("normal_flat_power", 0)) * (1.5 if is_crit else 1.0))
+	if cid == "archer":
+		var arrows := [_bow_shot(target_idx, dmg, is_crit, false, atk_range)]
+		if secondary >= 0:
+			arrows.append(_bow_shot(secondary, roundi(attack * effect.secondary_attack_multiplier_bp / 10000.0), false, true, atk_range))
+		var steps: int = BOW_ATTACK.windup_steps + 1 + BOW_ATTACK.recovery_steps
+		_cast = {"action": BOW_ATTACK, "arrows": arrows, "tick": 0, "steps": steps}
+		_attack_cd = steps / 60.0
+		_action_anim_timer = _attack_cd
+		_face_direction(arrows[0].direction)
+		return
 	_apply_damage_to_monster(target_idx, dmg, false, "", is_crit)
 
 
-func _perform_active_skill() -> void:
-	if _skill_cd > 0.0:
-		_ui.show_toast("武功冷却中（剩余 %.1f 秒）。" % _skill_cd)
+func _secondary_bow_target(primary: int, reach: float) -> int:
+	var center: Vector3 = _monsters[primary].body.global_position
+	var nearest := -1
+	var distance := INF
+	for i in _monsters.size():
+		if i == primary or _monsters[i].hp <= 0:
+			continue
+		var pos: Vector3 = _monsters[i].body.global_position
+		var d := pos.distance_squared_to(center)
+		if d <= 9.0 and d < distance and pos.distance_to(_player.global_position) <= reach and _clear_path(_player.global_position, pos):
+			nearest = i
+			distance = d
+	return nearest
+
+
+func _bow_shot(target: int, damage: int, crit: bool, secondary: bool, reach: float) -> Dictionary:
+	var origin := _player.global_position
+	return {"action": BOW_ATTACK, "origin": origin, "distance": 0.0, "range": reach,
+		"direction": origin.direction_to(_monsters[target].body.global_position), "primary": target,
+		"damage": damage, "crit": crit, "secondary": secondary}
+
+
+func _skill_cooldown(sk: Dictionary) -> float:
+	return _skill_cooldowns.get(sk.get("cooldown_key", sk.get("id", "")), 0.0)
+
+
+func _perform_skill(sk: Dictionary) -> void:
+	if not _cast.is_empty():
 		return
-	var mp_cost := int(_pc.skill.get("mp_cost", 12))
-	if _pc.mp < mp_cost:
-		_ui.show_toast("内力不足（需要 %d 点）。" % mp_cost)
+	if sk.is_empty():
+		_ui.show_toast("该快捷栏尚未解锁，请先完成晋级。")
 		return
-	var skill_range := float(_pc.skill.get("range", 3.2))
-	var target_idx := _resolve_attack_target(skill_range)
+	if _pc.ascension_buff.get("id") == sk.id and sk.has("effect") and sk.effect.has("normal_extra_mana"):
+		if _attack_cd <= 0 and _dodge_timer <= 0 and _action_anim_timer <= 0:
+			_pc.ascension_buff = {}
+			_ui.show_toast("已关闭" + sk.name)
+		return
+	var remaining := _skill_cooldown(sk)
+	if remaining > 0.0:
+		_ui.show_toast("%s冷却中（剩余 %.1f 秒）。" % [sk.name, remaining])
+		return
+	sk = _pc.martial_with_qigong(sk)
+	if _pc.mp < sk.mp_cost:
+		_ui.show_toast("内力不足（需要 %d 点）。" % sk.mp_cost)
+		return
+	if sk.has("phase"):
+		_start_martial(sk)
+		return
+	var target_idx := _resolve_attack_target(sk.range)
 	if target_idx == -1:
 		_ui.show_toast("施展距离内没有目标野怪。")
 		return
-	_pc.mp -= mp_cost
-	_skill_cd = float(_pc.skill.get("cooldown", 2.5))
-	_attack_cd = maxf(_attack_cd, 0.4)
-	_action_anim_timer = 0.5
+	_pc.mp -= sk.mp_cost
+	_skill_cooldowns[sk.id] = sk.cooldown
+	var tier := mini(sk.required_rank, 3)
+	_attack_cd = maxf(_attack_cd, [0.4, 0.5, 0.55, 0.6][tier])
+	_action_anim_timer = [0.5, 0.55, 0.6, 0.65][tier]
 	_play_sfx("windup")
 	_play_action_animation(&"Skill", &"Attack")
-	_spawn_sword_aura(_monsters[target_idx]["body"].global_position, 1)
+	var center: Vector3 = _monsters[target_idx]["body"].global_position
+	_spawn_sword_aura(center, tier + 1)
 	var eff := _pc.effective_stats()
-	var heal_amt := int(_pc.skill.get("heal_hp", 0))
+	var heal_amt := int(sk.get("heal_hp", 0))
 	if heal_amt > 0:
-		_pc.hp = mini(eff["max_hp"], _pc.hp + heal_amt + _pc.qigong_heal_bonus())
+		if tier < 2:
+			heal_amt += _pc.qigong_heal_bonus()
+		_pc.hp = mini(eff.max_hp, _pc.hp + heal_amt)
 		_play_sfx("heal")
-	elif _pc.identity.get("class_id") == "musician":
-		_pc.mp = mini(eff["max_mp"], _pc.mp + 15)
-	var dmg := roundi(float(eff["attack"]) * float(_pc.skill.get("damage_multiplier", 1.85)))
-	var crit_chance := 0.2 + float(_pc.skill.get("crit_bonus", 0.0)) + _pc.qigong_crit_bonus()
-	var is_crit := randf() < crit_chance
-	if is_crit:
-		dmg = roundi(float(dmg) * 1.4)
-	var aoe_radius := float(_pc.skill.get("aoe_radius", 0.0))
-	if aoe_radius > 0.0:
-		var center: Vector3 = _monsters[target_idx]["body"].global_position
-		for idx: int in range(_monsters.size()):
-			if _monsters[idx]["hp"] > 0 and _monsters[idx]["body"].global_position.distance_to(center) <= aoe_radius:
-				_apply_damage_to_monster(idx, dmg, true, str(_pc.skill.get("name", "")), is_crit)
+	elif tier == 0 and _pc.identity.class_id == "musician":
+		_pc.mp = mini(eff.max_mp, _pc.mp + 15)
+	var dmg := roundi(float(eff.attack) * sk.damage_multiplier)
+	var is_crit := tier >= 2
+	if tier < 2:
+		var chance := (0.2 if tier == 0 else 0.15) + float(sk.get("crit_bonus", 0.0)) + _pc.qigong_crit_bonus()
+		is_crit = randf() < chance
+		if is_crit:
+			dmg = roundi(dmg * (1.4 if tier == 0 else 1.35))
+	var radius := float(sk.get("aoe_radius", 0.0))
+	if radius == 0.0:
+		_apply_damage_to_monster(target_idx, dmg, true, sk.name, is_crit)
+		return
+	for idx in _monsters.size():
+		if _monsters[idx].hp > 0 and _monsters[idx].body.global_position.distance_to(center) <= radius:
+			_apply_damage_to_monster(idx, dmg, true, sk.name, is_crit)
+
+
+func _start_martial(sk: Dictionary) -> void:
+	if _dodge_timer > 0:
+		return
+	var definition := PlayableCharacter.MARTIAL.definition_for(sk.id)
+	if _pc.trained_phases.get(sk.id) != sk.phase or not _pc.meets_training_gate(definition, sk.phase):
+		_ui.show_toast("当前条件无法施展该武功。")
+		return
+	if definition.row.get("duel", false):
+		_ui.show_toast("此武功仅限 NPC 切磋。")
+		return
+	if PlayableCharacter.ITEM_CATALOG.get(_pc.equipment.weapon, {}).get("class_id") != _pc.identity.class_id:
+		_ui.show_toast("请装备本职业的武器。")
+		return
+	var action: Dictionary = definition.action
+	if definition.has("dependency") and _lan_manager.mode == "client":
+		_ui.show_toast("联机客机暂不支持施加骨折与出血。")
+		return
+	var eff := _pc.effective_stats()
+	var hp_cost := ceili(eff.max_hp * 0.03) if action.hp_cost_profile == "blood_attack_300bp" else 0
+	if _pc.hp <= hp_cost:
+		_ui.show_toast("施展后须保留至少 1 点生命。")
+		return
+	var primary := -1
+	var direction := Vector3.ZERO
+	if sk.recovery:
+		if _pc.barrier >= _pc.max_barrier():
+			_ui.show_toast("障力已满。")
+			return
+	elif sk.range > 0:
+		primary = _resolve_attack_target(sk.range)
+		if primary < 0 or not _clear_path(_player.global_position, _monsters[primary].body.global_position):
+			_ui.show_toast("射程内没有可见目标。")
+			return
+		direction = _player.global_position.direction_to(_monsters[primary].body.global_position)
+		_face_direction(direction)
+	_pc.mp -= sk.mp_cost
+	_pc.hp -= hp_cost
+	_skill_cooldowns[sk.cooldown_key] = sk.cooldown
+	_has_move_destination = false
+	_player.velocity.x = 0
+	_player.velocity.z = 0
+	var steps: int = action.windup_steps + action.hit_offsets_in_active_steps.back() + 1 + action.recovery_steps
+	var duration := steps / 60.0
+	_attack_cd = maxf(_attack_cd, duration)
+	_action_anim_timer = duration
+	_cast = {"sk": sk, "action": action, "tick": 0, "steps": steps, "primary": primary, "origin": _player.global_position,
+		"direction": direction, "distance": 0.0, "range": sk.range}
+	if definition.has("dependency"):
+		_cast.fracture_bp = 500 + 100 * _pc.trained_phases[definition.dependency]
+	elif sk.has("damage_multiplier"):
+		_cast.damage = roundi((randi_range(eff.attack_low, eff.attack_high) + sk.power) * sk.damage_multiplier)
+		_cast.secondary_bp = action.base_secondary_damage_bp
+		if sk.targets > 1 and _cast.secondary_bp == 5000:
+			_cast.secondary_bp = mini(8000, 5000 + 150 * sk.get("spear_bonus", 0))
+	elif sk.recovery:
+		_cast.damage = 0
+	_play_sfx("windup")
+	_play_action_animation(&"Skill", &"Attack")
+
+
+func _clear_path(origin: Vector3, end: Vector3) -> bool:
+	var query := PhysicsRayQueryParameters3D.create(origin + Vector3.UP, end + Vector3.UP)
+	var excluded: Array[RID] = [_player.get_rid()]
+	for monster: Dictionary in _monsters:
+		excluded.append(monster.body.get_rid())
+	query.exclude = excluded
+	return get_world_3d().direct_space_state.intersect_ray(query).is_empty()
+
+
+func _tick_martial() -> void:
+	for i in range(_projectiles.size() - 1, -1, -1):
+		if _step_projectile(_projectiles[i]):
+			_projectiles.remove_at(i)
+	if _cast.is_empty():
+		return
+	var action: Dictionary = _cast.action
+	_cast.tick += 1
+	var offset: int = _cast.tick - action.windup_steps - 1
+	if _cast.tick >= _cast.steps:
+		_cast = {}
+		return
+	if offset not in action.hit_offsets_in_active_steps:
+		return
+	if action.handler == "normal_bow":
+		if _pc.hp > 0 and _pc.identity.class_id == "archer" and PlayableCharacter.ITEM_CATALOG.get(_pc.equipment.weapon, {}).get("class_id") == "archer":
+			_projectiles.append_array(_cast.arrows)
+		return
+	var sk: Dictionary = _cast.sk
+	if sk.has("effect"):
+		if PlayableCharacter.ITEM_CATALOG.get(_pc.equipment.weapon, {}).get("class_id") != _pc.identity.class_id or not _pc.meets_training_gate(PlayableCharacter.MARTIAL.ascended[sk.id], sk.phase):
+			return
+		if sk.effect.has("duration_steps"):
+			_pc.ascension_buff = {"id": sk.id, "phase": sk.phase, "remaining": sk.effect.duration_steps}
+			_ui.add_log("%s 生效，持续 %.1f 秒。" % [sk.name, sk.effect.duration_steps / 60.0])
+			return
+	if sk.recovery:
+		var gain := mini(sk.power, _pc.max_barrier() - _pc.barrier)
+		_pc.barrier += gain
+		_ui.add_log("%s 恢复 %d 障力。" % [sk.name, gain])
+		_play_sfx("heal")
+	elif action.handler == "projectile":
+		_projectiles.append(_cast.duplicate())
 	else:
-		_apply_damage_to_monster(target_idx, dmg, true, "", is_crit)
+		_hit_martial(_cast, _cast.primary, _cast.origin, false)
 
 
-func _perform_skill_2() -> void:
-	if _pc.skill_2.is_empty():
-		_ui.show_toast("尚未习得二式武功，请先在曹彬处完成一转晋级。")
-		return
-	if _skill_2_cd > 0.0:
-		_ui.show_toast("二式武功冷却中（剩余 %.1f 秒）。" % _skill_2_cd)
-		return
-	var mp_cost := int(_pc.skill_2.get("mp_cost", 22))
-	if _pc.mp < mp_cost:
-		_ui.show_toast("内力不足（需要 %d 点）。" % mp_cost)
-		return
-	var skill_range := float(_pc.skill_2.get("range", 3.8))
-	var target_idx := _resolve_attack_target(skill_range)
-	if target_idx == -1:
-		_ui.show_toast("施展距离内没有目标野怪。")
-		return
-	_pc.mp -= mp_cost
-	_skill_2_cd = float(_pc.skill_2.get("cooldown", 5.0))
-	_attack_cd = maxf(_attack_cd, 0.5)
-	_action_anim_timer = 0.55
-	_play_sfx("windup")
-	_play_action_animation(&"Skill", &"Attack")
-	var center: Vector3 = _monsters[target_idx]["body"].global_position
-	_spawn_sword_aura(center, 2)
-	var eff := _pc.effective_stats()
-	var heal_amt := int(_pc.skill_2.get("heal_hp", 0))
-	if heal_amt > 0:
-		_pc.hp = mini(eff["max_hp"], _pc.hp + heal_amt + _pc.qigong_heal_bonus())
-		_play_sfx("heal")
-	var dmg := roundi(float(eff["attack"]) * float(_pc.skill_2.get("damage_multiplier", 2.45)))
-	var is_crit := randf() < (0.15 + float(_pc.skill_2.get("crit_bonus", 0.0)) + _pc.qigong_crit_bonus())
-	if is_crit:
-		dmg = roundi(float(dmg) * 1.35)
-	var aoe_radius := float(_pc.skill_2.get("aoe_radius", 3.0))
-	for idx: int in range(_monsters.size()):
-		if _monsters[idx]["hp"] > 0 and _monsters[idx]["body"].global_position.distance_to(center) <= aoe_radius:
-			_apply_damage_to_monster(idx, dmg, true, str(_pc.skill_2.get("name", "长虹贯日·二式")), is_crit)
+func _step_projectile(shot: Dictionary) -> bool:
+	var action: Dictionary = shot.action
+	var start: Vector3 = shot.origin + shot.direction * shot.distance
+	shot.distance = minf(shot.range, shot.distance + action.projectile_speed_mm_per_second / 60000.0)
+	var end: Vector3 = shot.origin + shot.direction * shot.distance
+	if not _clear_path(start, end):
+		return true
+	var hit := -1
+	var nearest := INF
+	for i in _monsters.size():
+		var m := _monsters[i]
+		if m.hp <= 0 or (shot.has("secondary") and shot.primary != i):
+			continue
+		var pos: Vector3 = m.body.global_position
+		var closest := Geometry3D.get_closest_point_to_segment(pos, start, end)
+		var radius: float = m.collision.shape.radius + action.projectile_radius_mm / 1000.0
+		if pos.distance_to(closest) <= radius and start.distance_to(closest) < nearest:
+			hit = i
+			nearest = start.distance_to(closest)
+	if hit >= 0:
+		if shot.has("secondary"):
+			var kind := DamageKind.SECONDARY_ARROW if shot.secondary else DamageKind.DIRECT
+			_apply_damage_to_monster(hit, shot.damage, false, "副箭" if shot.secondary else "普攻", shot.crit, kind)
+		else:
+			_hit_martial(shot, hit, _monsters[hit].body.global_position, true)
+	return hit >= 0 or shot.distance >= shot.range
 
 
-func _perform_skill_3() -> void:
-	if _pc.skill_3.is_empty():
-		_ui.show_toast("尚未习得三式绝学，请先完成二转晋级。")
+func _hit_martial(cast: Dictionary, primary: int, origin: Vector3, projectile: bool) -> void:
+	var sk: Dictionary = cast.sk
+	var action: Dictionary = cast.action
+	var candidates: Array[int] = []
+	for i in _monsters.size():
+		var m := _monsters[i]
+		if m.hp <= 0 or (sk.targets == 1 and i != primary):
+			continue
+		var diff: Vector3 = m.body.global_position - origin
+		if diff.length() > (action.get("area_impact_radius_mm", 2500) / 1000.0 if projectile else sk.range):
+			continue
+		if not projectile and not cast.has("fracture_bp"):
+			var forward := diff.dot(cast.direction)
+			if action.handler == "melee_cone":
+				if forward < diff.length() * cos(deg_to_rad(action.arc_degrees * 0.5)):
+					continue
+			elif forward < 0 or diff.cross(cast.direction).length() > action.width_mm / 2000.0:
+				continue
+		if not diff.is_zero_approx() and not _clear_path(origin, m.body.global_position):
+			continue
+		candidates.append(i)
+	if primary not in candidates:
 		return
-	if _skill_3_cd > 0.0:
-		_ui.show_toast("二转绝学冷却中（剩余 %.1f 秒）。" % _skill_3_cd)
-		return
-	var mp_cost := int(_pc.skill_3.get("mp_cost", 30))
-	if _pc.mp < mp_cost:
-		_ui.show_toast("内力不足（需要 %d 点）。" % mp_cost)
-		return
-	var skill_range := float(_pc.skill_3.get("range", 4.5))
-	var target_idx := _resolve_attack_target(skill_range)
-	if target_idx == -1:
-		_ui.show_toast("施展距离内没有目标野怪。")
-		return
-	_pc.mp -= mp_cost
-	_skill_3_cd = float(_pc.skill_3.get("cooldown", 7.0))
-	_attack_cd = maxf(_attack_cd, 0.55)
-	_action_anim_timer = 0.6
-	_play_sfx("windup")
-	_play_action_animation(&"Skill", &"Attack")
-	var center: Vector3 = _monsters[target_idx]["body"].global_position
-	_spawn_sword_aura(center, 3)
-	var eff := _pc.effective_stats()
-	var heal_amt := int(_pc.skill_3.get("heal_hp", 0))
-	if heal_amt > 0:
-		_pc.hp = mini(eff["max_hp"], _pc.hp + heal_amt)
-		_play_sfx("heal")
-	var dmg := roundi(float(eff["attack"]) * float(_pc.skill_3.get("damage_multiplier", 3.1)))
-	var aoe_radius := float(_pc.skill_3.get("aoe_radius", 3.6))
-	for idx: int in range(_monsters.size()):
-		if _monsters[idx]["hp"] > 0 and _monsters[idx]["body"].global_position.distance_to(center) <= aoe_radius:
-			_apply_damage_to_monster(idx, dmg, true, str(_pc.skill_3.get("name", "二转绝学")), true)
+	candidates.erase(primary)
+	candidates.sort_custom(func(a: int, b: int):
+		var da := origin.distance_squared_to(_monsters[a].body.global_position)
+		var db := origin.distance_squared_to(_monsters[b].body.global_position)
+		return a < b if da == db else da < db)
+	candidates.push_front(primary)
+	_spawn_sword_aura(_monsters[primary].body.global_position, 2)
+	for i in mini(sk.targets, candidates.size()):
+		if cast.has("fracture_bp"):
+			_apply_fracture(_monsters[candidates[i]], sk, cast.fracture_bp)
+			continue
+		var dmg: int = cast.damage if i == 0 else roundi(cast.damage * cast.secondary_bp / 10000.0)
+		var critical: bool = sk.get("critical_grade", 0) > 0 and randi_range(0, 9999) < 500 + 100 * sk.critical_grade
+		if critical:
+			dmg = dmg * (15000 + 50 * sk.mei_critical) / 10000
+		_apply_damage_to_monster(candidates[i], dmg, true, sk.name, critical)
 
 
-func _perform_skill_4() -> void:
-	if _pc.skill_4.is_empty():
-		_ui.show_toast("尚未习得四式绝学，请先完成三转晋级。")
+func _apply_fracture(m: Dictionary, sk: Dictionary, bp: int) -> void:
+	var effect: Dictionary = sk.effect
+	if not m.has("wounds"):
+		m.wounds = {}
+	if not m.has("bleed_timer"):
+		m.bleed_timer = effect.bleed_tick_interval_steps
+	m.wounds[sk.id] = {"fracture": bp, "remaining": effect.fracture_duration_steps,
+		"bleed": effect.bleed_per_tick, "bleed_remaining": effect.bleed_tick_interval_steps * effect.bleed_tick_count,
+		"interval": effect.bleed_tick_interval_steps}
+	m.aggro = true
+	_ui.add_log("%s 使 %s 骨折并出血。" % [sk.name, m.name])
+
+
+func _fractured_stat(m: Dictionary, value: int) -> int:
+	var reduction := 0
+	if m.has("wounds"):
+		for source: Dictionary in m.wounds.values():
+			reduction = maxi(reduction, source.fracture)
+	return value * (10000 - reduction) / 10000
+
+
+func _tick_ascension_effects() -> void:
+	if not _pc.active_ascension_effect().is_empty():
+		_pc.ascension_buff.remaining -= 1
+		if _pc.ascension_buff.remaining == 0:
+			_pc.ascension_buff = {}
+	for i in _monsters.size():
+		var m := _monsters[i]
+		if not m.has("wounds"):
+			continue
+		var damage := 0
+		var interval := 0
+		var bleeding := false
+		for id: String in m.wounds.keys():
+			var source: Dictionary = m.wounds[id]
+			if source.bleed_remaining > 0:
+				damage = maxi(damage, source.bleed)
+				interval = source.interval
+				source.bleed_remaining -= 1
+				bleeding = bleeding or source.bleed_remaining > 0
+			source.remaining -= 1
+			if source.remaining == 0:
+				m.wounds.erase(id)
+		if m.wounds.is_empty():
+			m.erase("wounds")
+		if damage > 0:
+			m.bleed_timer -= 1
+			var due: bool = m.bleed_timer == 0
+			if not bleeding:
+				m.erase("bleed_timer")
+			elif due:
+				m.bleed_timer = interval
+			if due:
+				_apply_damage_to_monster(i, damage, false, "出血", false, DamageKind.BLEED)
+
+
+func _can_train() -> bool:
+	if _lan_manager.busy() or not _idle_out_of_combat() or _current_map_id in ["training_trial", "boss_sanctum"] or _current_map_id.begins_with("instance_"):
+		_ui.show_toast("请在脱战、空闲且未参与挑战时修习。")
+		return false
+	return true
+
+
+func _near_service(panel: String) -> bool:
+	for npc: Dictionary in _npcs:
+		if npc.panel_id == panel and _player.global_position.distance_to(npc.body.global_position) <= 2.5:
+			return true
+	return false
+
+
+func _on_qigong_training(action: String, id: String, quote: Dictionary) -> void:
+	if not _can_train():
 		return
-	if _skill_4_cd > 0.0:
-		_ui.show_toast("三转绝学冷却中（剩余 %.1f 秒）。" % _skill_4_cd)
+	if action == "book" and not _near_service("manual_vendor"):
+		_ui.show_toast("请在泫勃派门主 2.5 米内购书。")
 		return
-	var mp_cost := int(_pc.skill_4.get("mp_cost", 42))
-	if _pc.mp < mp_cost:
-		_ui.show_toast("内力不足（需要 %d 点）。" % mp_cost)
+	if action == "ginseng" and not _near_service("ginseng_vendor"):
+		_ui.show_toast("请在平十指 2.5 米内购买长白山参。")
 		return
-	var skill_range := float(_pc.skill_4.get("range", 5.2))
-	var target_idx := _resolve_attack_target(skill_range)
-	if target_idx == -1:
-		_ui.show_toast("施展距离内没有目标野怪。")
+	var result := _pc.train_qigong(action, id, _save_progress.bind(false), quote)
+	if not result.ok:
+		_ui.show_toast(result.error)
 		return
-	_pc.mp -= mp_cost
-	_skill_4_cd = float(_pc.skill_4.get("cooldown", 9.0))
-	_attack_cd = maxf(_attack_cd, 0.6)
-	_action_anim_timer = 0.65
-	_play_sfx("windup")
-	_play_action_animation(&"Skill", &"Attack")
-	var center: Vector3 = _monsters[target_idx]["body"].global_position
-	_spawn_sword_aura(center, 4)
-	var eff := _pc.effective_stats()
-	var heal_amt := int(_pc.skill_4.get("heal_hp", 0))
-	if heal_amt > 0:
-		_pc.hp = mini(eff["max_hp"], _pc.hp + heal_amt)
-		_play_sfx("heal")
-	var dmg := roundi(float(eff["attack"]) * float(_pc.skill_4.get("damage_multiplier", 4.2)))
-	var aoe_radius := float(_pc.skill_4.get("aoe_radius", 4.2))
-	for idx: int in range(_monsters.size()):
-		if _monsters[idx]["hp"] > 0 and _monsters[idx]["body"].global_position.distance_to(center) <= aoe_radius:
-			_apply_damage_to_monster(idx, dmg, true, str(_pc.skill_4.get("name", "三转绝学")), true)
+	_ui.show_toast(result.message)
+	_ui.add_log(result.message)
+	if action == "reset":
+		_ui.open_panel("qigong", _pc)
+	else:
+		_ui.refresh_open_panel(_pc)
+	_hud_dirty = true
+
+
+func _on_ascension_exchange(action: String, quantity: int, id: String, quote: Dictionary = {}) -> void:
+	if not _can_train():
+		return
+	if action in ["buy", "buy_token"]:
+		var vendor := "manual_vendor" if action == "buy" else "reset_vendor"
+		if not _near_service(vendor):
+			_ui.show_toast("请在泫勃派门主 2.5 米内购书。" if action == "buy" else "请在南林月宫姮娥 2.5 米内购符。")
+			return
+	var persist := _save_progress.bind(false)
+	var result := _pc.reset_ascension(quote, persist) if action == "reset" else _pc.exchange_ascension(action, quantity, id, persist)
+	if not result.ok:
+		_ui.show_toast(result.error)
+		return
+	_ui.show_toast(result.message)
+	_ui.add_log(result.message)
+	if action == "reset":
+		_ui.open_panel("ascension", _pc)
+	else:
+		_ui.refresh_open_panel(_pc)
+	_hud_dirty = true
+
+
+func _on_train_skill(id: String, phase: int) -> void:
+	if not _can_train():
+		return
+	var result := _pc.train_martial(id, phase, _save_progress.bind(false))
+	if not result.ok:
+		_ui.show_toast(result.error)
+		return
+	_ui.add_log("已修习 %s 第 %d 阶。" % [result.name, phase])
+	_ui.show_toast("修习成功，可在快捷武功中设置。")
+	_hud_dirty = true
+	_ui.refresh_open_panel(_pc)
+
+
+func _on_assign_skill(slot: int, skill_id: String) -> void:
+	if _lan_manager.busy():
+		return
+	var result := _pc.assign_skill_slot(slot, skill_id)
+	if not result.ok:
+		_ui.show_toast(result.error)
+		return
+	_ui.refresh_open_panel(_pc)
 
 
 func _resolve_attack_target(max_range: float) -> int:
@@ -610,26 +924,36 @@ func _apply_damage_to_monster(
 	damage: int,
 	is_skill: bool,
 	custom_skill_name: String = "",
-	is_crit: bool = false
+	is_crit: bool = false,
+	kind: DamageKind = DamageKind.DIRECT
 ) -> void:
+	var label_tag: String = custom_skill_name if not custom_skill_name.is_empty() else (str(_pc.skill.get("name", "清风剑法")) if is_skill else "普攻")
+	if _lan_manager != null and _lan_manager.mode == "client":
+		_face_direction((_monsters[idx]["body"].global_position - _player.global_position).normalized())
+		_flash_weapon_edge()
+		_play_sfx("hit")
+		_lan_manager.send_attack_intent(idx, damage, is_skill, label_tag)
+		return
 	var m := _monsters[idx]
 	var m_body: CharacterBody3D = m["body"]
-	_face_direction((m_body.global_position - _player.global_position).normalized())
-	_flash_weapon_edge()
+	if kind == DamageKind.DIRECT:
+		_face_direction((m_body.global_position - _player.global_position).normalized())
+		_flash_weapon_edge()
+	if m.has("defense") and kind != DamageKind.BLEED:
+		damage = damage * 100 / (100 + _fractured_stat(m, m.defense))
 	_animate_monster_hit(m)
 	_play_sfx("hit")
 	m["hp"] = maxi(0, int(m["hp"]) - damage)
 	m["aggro"] = true
 	_pc.record_damage_dealt(damage)
 	_spawn_damage_number(m_body.global_position + Vector3(0.0, 2.3, 0.0), damage, is_crit)
-	var label_tag: String = custom_skill_name if not custom_skill_name.is_empty() else (str(_pc.skill.get("name", "清风剑法")) if is_skill else "普攻")
 	var crit_tag := "【暴击】" if is_crit else ""
 	_ui.add_log("%s%s命中 %s，造成 %d 点伤害！" % [crit_tag, label_tag, m["name"], damage])
 	_update_monster_label(m)
 	if m["hp"] <= 0:
 		_on_monster_killed(m)
 	elif (
-		bool(_pc.spirit_pet.get("unlocked", false))
+		kind == DamageKind.DIRECT and bool(_pc.spirit_pet.get("unlocked", false))
 		and bool(_pc.spirit_pet.get("active", false))
 		and _pet_assist_cd <= 0.0
 		and not custom_skill_name.begins_with("灵兽")
@@ -639,8 +963,35 @@ func _apply_damage_to_monster(
 		_apply_damage_to_monster(idx, pet_dmg, false, "灵兽扑击", false)
 
 
+func _award_practice(amount: int) -> void:
+	var result := _pc.grant_practice(amount)
+	var text := "获得 %d 历练，现有 %d。" % [result.credited, _pc.practice]
+	if result.overflow > 0:
+		text += "已达上限，未计入 %d。" % result.overflow
+	_ui.add_log(text)
+
+
+func _award_ascension(progress: int) -> void:
+	if _pc.rank < PlayableCharacter.FIRST_ASCENSION_RANK:
+		return
+	if progress == 0:
+		_ui.add_log("未获得升天历练，需击败至少 %d 级的怪物。" % (_pc.level - 10))
+		return
+	var result := _pc.grant_ascension_progress(progress)
+	var text := "升天历练 +%d（%d / 10000）" % [progress, _pc.ascension_exp]
+	if result.credited > 0:
+		text += "，新增待领天机石 %d 颗" % result.credited
+	if result.overflow > 0:
+		text += "，已达上限，损失 %d 颗" % result.overflow
+	_ui.add_log(text)
+
+
 func _on_monster_killed(m: Dictionary) -> void:
+	if m.respawn_timer > 0:
+		return
 	m["respawn_timer"] = 3.0 if _current_map_id == "training_trial" else 8.0
+	m.erase("wounds")
+	m.erase("bleed_timer")
 	m["aggro"] = false
 	m["body"].visible = false
 	m["collision"].disabled = true
@@ -650,10 +1001,15 @@ func _on_monster_killed(m: Dictionary) -> void:
 		m["telegraph_ring"] = null
 	m["telegraph_timer"] = 0.0
 	var xp_gain := int(m["xp"]) * (2 if _current_map_id == "training_trial" else 1)
+	var reward := _lan_manager.broadcast_party_rewards(xp_gain, m.practice, m.name, _current_map_id, m.body.global_position, m.reward_level, m.progress, _pc.level, _pc.rank)
+	xp_gain = reward.xp
+	_award_practice(reward.practice)
+	_award_ascension(reward.progress)
 	if _current_map_id == "training_trial":
 		_trial_kills += 1
 		_hud_dirty = true
 	var lv_res := _pc.grant_xp(xp_gain)
+	xp_gain = lv_res.credited
 	var merit_gain := 120 if bool(m.get("is_boss", false)) else (25 if str(m["name"]) in ["山狼头领", "竹林巨兽", "苍狼王"] else 0)
 	if merit_gain > 0:
 		_pc.grant_merit(merit_gain)
@@ -663,9 +1019,7 @@ func _on_monster_killed(m: Dictionary) -> void:
 	var q_res := _pc.record_monster_kill(str(m["name"]))
 	_spawn_loot_drop(m["body"].global_position, int(m["silver"]), str(m["loot_id"]))
 	if lv_res.get("leveled_up", false):
-		_play_sfx("level_up")
-		_ui.show_toast("境界提升！升至 Lv.%d（+1 气功点）" % _pc.level, 3.2)
-		_ui.add_log("升级至 Lv.%d！生命与内力已恢复。" % _pc.level)
+		_show_level_awards(lv_res)
 	elif q_res.get("quest_completed", false):
 		_ui.show_toast("任务 [泫勃除妖] 已达成，请回城找曹彬交付！", 3.2)
 	elif q_res.get("bounty_completed", false):
@@ -731,6 +1085,8 @@ func _cycle_target() -> void:
 
 
 func _update_monsters(delta: float) -> void:
+	if _lan_manager != null and _lan_manager.mode == "client":
+		return
 	for m: Dictionary in _monsters:
 		if m["hp"] <= 0:
 			m["respawn_timer"] = maxf(0.0, float(m["respawn_timer"]) - delta)
@@ -778,11 +1134,29 @@ func _update_monsters(delta: float) -> void:
 
 func _monster_attack_player(m: Dictionary) -> void:
 	var eff := _pc.effective_stats()
-	var raw_dmg := maxi(2, int(m["attack"]) - int(eff["defense"]) / 3)
+	var raw_dmg := maxi(2, _fractured_stat(m, m.attack) - int(eff["defense"]) / 3)
+	_take_monster_hit(m, raw_dmg, eff, "攻击")
+
+
+func _take_monster_hit(m: Dictionary, raw_dmg: int, eff: Dictionary, action: String) -> void:
+	if _dodge_timer > 0.0:
+		return
+	var effect := _pc.active_ascension_effect()
+	if effect.has("block_chance_bp") and randi_range(0, 9999) < effect.block_chance_bp:
+		_ui.add_log("追魂破灭格挡了 %s 的%s。" % [m.name, action])
+		return
+	if not _lan_manager.current.is_empty():
+		_lan_manager.action("cancel")
+	raw_dmg = _pc.absorb_damage(raw_dmg)
 	_pc.hp = maxi(0, _pc.hp - raw_dmg)
 	_play_sfx("hurt")
-	_ui.add_log("%s 攻击你，受到 %d 点伤害。" % [m["name"], raw_dmg])
+	_ui.add_log("%s %s命中，受到 %d 点伤害。" % [m["name"], action, raw_dmg])
 	if _pc.hp <= 0:
+		_cast = {}
+		_projectiles.clear()
+		_pc.ascension_buff = {}
+		_pc.barrier = _pc.max_barrier()
+		_pc.barrier_remainder = 0
 		_pc.hp = maxi(1, int(eff["max_hp"] * 0.5))
 		_pc.mp = maxi(0, int(eff["max_mp"] * 0.5))
 		_player.global_position = Vector3(0.0, 0.0, 12.0)
@@ -949,6 +1323,8 @@ func _update_safe_zone_regen(delta: float) -> void:
 
 
 func _return_to_town() -> void:
+	if _lan_manager.busy():
+		return
 	_player.global_position = Vector3(0.0, 0.0, 12.0)
 	_has_move_destination = false
 	_sync_pc_location()
@@ -995,8 +1371,8 @@ func _on_advance_rank_4() -> void:
 	var res := _pc.advance_rank_4()
 	if res.get("ok", false):
 		_play_sfx("level_up")
-		_ui.show_toast("四转升天晋级成功！称号 [%s] · 觉醒 [%s]！" % [res["title"], res["skill_name"]], 4.0)
-		_ui.add_log("完成四转升天晋级，觉醒 [%s]。" % res["skill_name"])
+		_ui.show_toast("四转晋级成功！称号 [%s] · 觉醒 [%s]！" % [res["title"], res["skill_name"]], 4.0)
+		_ui.add_log("完成四转晋级，觉醒 [%s]。" % res["skill_name"])
 		_ui.refresh_open_panel(_pc)
 	else:
 		_ui.show_toast(res.get("error", "四转晋级失败"))
@@ -1082,19 +1458,21 @@ func _on_warehouse_withdraw_item(idx: int) -> void:
 
 
 func _on_hotbar_action(action_id: String) -> void:
+	if _lan_manager.busy():
+		return
 	match action_id:
 		"hp_potion":
 			_on_use_item("consumable_hp_small")
 		"mp_potion":
 			_on_use_item("consumable_mana_ginseng")
 		"skill_1":
-			_perform_active_skill()
+			_perform_skill(_pc.skill)
 		"skill_2":
-			_perform_skill_2()
+			_perform_skill(_pc.skill_2)
 		"skill_3":
-			_perform_skill_3()
+			_perform_skill(_pc.skill_3)
 		"skill_4":
-			_perform_skill_4()
+			_perform_skill(_pc.skill_4)
 		"normal_attack":
 			_perform_normal_attack()
 		"interact":
@@ -1271,10 +1649,19 @@ func _on_chat_message_submitted(channel: String, text: String) -> void:
 		_ui.add_log("可用指令：/clear 清屏  |  /help 帮助")
 		return
 	_play_sfx("ui_confirm")
+	if _lan_manager != null and _lan_manager.mode != "offline" and channel in ["世界", "队伍"]:
+		var lan_ch := "world" if channel == "世界" else "party"
+		var res := _lan_manager.send_lan_chat(lan_ch, text, Time.get_ticks_msec() / 1000.0)
+		if not res.get("ok", false):
+			_ui.show_toast(str(res.get("error", "发送失败")))
+		return
 	_ui.add_log("[%s] %s：%s" % [channel, _pc.identity.get("name", "侠士"), text])
 
 
 func _on_customization_apply(draft: Dictionary) -> void:
+	if not _cast.is_empty() or not _projectiles.is_empty():
+		_ui.show_toast("请在招式结算后调整角色。")
+		return
 	var res := _pc.apply_customization_draft(draft)
 	if res.get("ok", false):
 		_sync_weapon_visual()
@@ -1295,6 +1682,9 @@ func _on_customization_clear_overrides() -> void:
 
 
 func _on_customization_import(preset: Dictionary) -> void:
+	if not _cast.is_empty() or not _projectiles.is_empty():
+		_ui.show_toast("请在招式结算后调整角色。")
+		return
 	var res := _pc.import_customization_preset(preset)
 	if res.get("ok", false):
 		_sync_weapon_visual()
@@ -1303,6 +1693,335 @@ func _on_customization_import(preset: Dictionary) -> void:
 		_ui.refresh_open_panel(_pc)
 	else:
 		_ui.show_toast(str(res.get("error", "配置导入失败")))
+
+
+func _trade_presence() -> Dictionary:
+	return {"position": _player.global_position, "map": _current_map_id, "idle": _idle_out_of_combat()}
+
+
+func _idle_out_of_combat() -> bool:
+	var idle := _cast.is_empty() and _projectiles.is_empty() and _pc.hp > 0 and _action_anim_timer <= 0 and _dodge_timer <= 0
+	for monster: Dictionary in _monsters:
+		if monster.aggro:
+			idle = false
+			break
+	return idle
+
+
+func _on_lan_host(room_name: String, port: int, password: String) -> void:
+	_lan_manager.set_local_character({
+		"character_id": str(_pc.identity.get("character_id", "")),
+		"name": str(_pc.identity.get("name", "侠士")),
+		"class_id": str(_pc.identity.get("class_id", "sword")),
+		"level": _pc.level,
+		"map_id": _current_map_id,
+	})
+	var res := _lan_manager.host_room(room_name, port, password)
+	if res.get("ok", false):
+		_lan_manager.register_member(1, {
+			"character_id": str(_pc.identity.get("character_id", "")),
+			"name": str(_pc.identity.get("name", "侠士")),
+			"class_id": str(_pc.identity.get("class_id", "sword")),
+			"level": _pc.level,
+			"map_id": _current_map_id,
+		}, password)
+		_ui.show_toast("已创建局域网房间：%s（端口 %d）" % [room_name, port])
+		_ui.add_log("已开启局域网房间：%s（端口 %d）。" % [room_name, port])
+	else:
+		_ui.show_toast(str(res.get("error", "建房失败")))
+
+
+func _on_lan_join(host_ip: String, port: int, password: String) -> void:
+	_lan_manager.set_local_character({
+		"character_id": str(_pc.identity.get("character_id", "")),
+		"name": str(_pc.identity.get("name", "侠士")),
+		"class_id": str(_pc.identity.get("class_id", "sword")),
+		"level": _pc.level,
+		"map_id": _current_map_id,
+	})
+	var res := _lan_manager.join_room(host_ip, port, password)
+	if res.get("ok", false):
+		_ui.show_toast("正在连接局域网房间 %s:%d..." % [host_ip, port])
+		_ui.add_log("已发起局域网连接：%s:%d。" % [host_ip, port])
+	else:
+		_ui.show_toast(str(res.get("error", "连接失败")))
+
+
+func _on_lan_leave() -> void:
+	_lan_manager.leave_room()
+	_clear_remote_players()
+	_ui.show_toast("已离开局域网房间，切回离线单人。")
+	_ui.add_log("已离开局域网房间。")
+
+
+func _on_lan_member_joined(member: Dictionary) -> void:
+	var pid := int(member.get("peer_id", 0))
+	if pid <= 0 or pid == multiplayer.get_unique_id():
+		return
+	_spawn_or_update_remote_player(pid, member)
+	if _ui != null:
+		_ui.add_log("玩家 [%s] 加入了局域网房间。" % str(member.get("name", "侠客")))
+
+
+func _on_lan_member_left(peer_id: int) -> void:
+	if _remote_player_nodes.has(peer_id):
+		var node: Node = _remote_player_nodes[peer_id]
+		if node != null:
+			node.queue_free()
+		_remote_player_nodes.erase(peer_id)
+
+
+func _on_lan_member_state_updated(peer_id: int, state: Dictionary) -> void:
+	if peer_id == multiplayer.get_unique_id():
+		return
+	var info: Dictionary = _lan_manager.members.get(peer_id, {})
+	if not _remote_player_nodes.has(peer_id):
+		_spawn_or_update_remote_player(peer_id, info)
+	var node: Node3D = _remote_player_nodes.get(peer_id)
+	if node == null:
+		return
+	var same_map: bool = str(state.get("map_id", "")) == _current_map_id
+	node.visible = same_map
+	if same_map:
+		var pos_arr: Array = state.get("pos", [0.0, 0.0, 12.0])
+		if pos_arr.size() >= 3:
+			node.global_position = Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2]))
+		node.rotation.y = float(state.get("yaw", 0.0))
+
+
+func _spawn_or_update_remote_player(peer_id: int, info: Dictionary) -> void:
+	if _remote_player_nodes.has(peer_id):
+		return
+	var node := Node3D.new()
+	node.name = "RemotePlayer_%d" % peer_id
+	if DisplayServer.get_name() != "headless":
+		var mesh_inst := MeshInstance3D.new()
+		var cap := CapsuleMesh.new()
+		cap.radius = 0.42
+		cap.height = 1.65
+		mesh_inst.mesh = cap
+		mesh_inst.position.y = 0.85
+		mesh_inst.material_override = _make_vfx_material(Color("#70a1ff"), 0.8)
+		node.add_child(mesh_inst)
+	var lbl := Label3D.new()
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.text = "%s\nLv.%d" % [str(info.get("name", "侠客")), int(info.get("level", 1))]
+	lbl.font = _cached_font if _cached_font != null else (load(FONT_PATH) as Font)
+	lbl.font_size = 34
+	lbl.modulate = Color("#8ef0d0")
+	lbl.position = Vector3(0.0, 2.2, 0.0)
+	node.add_child(lbl)
+	node.visible = str(info.get("map_id", _current_map_id)) == _current_map_id
+	add_child(node)
+	_remote_player_nodes[peer_id] = node
+
+
+func _clear_remote_players() -> void:
+	for pid: Variant in _remote_player_nodes:
+		var node: Node = _remote_player_nodes[pid]
+		if node != null:
+			node.queue_free()
+	_remote_player_nodes.clear()
+
+
+func _serialize_monster_states() -> Array:
+	var out: Array = []
+	for m: Dictionary in _monsters:
+		var pos: Vector3 = m["body"].global_position
+		out.append({
+			"hp": int(m["hp"]),
+			"max_hp": int(m["max_hp"]),
+			"pos": [pos.x, pos.y, pos.z],
+			"enraged": bool(m.get("enraged", false)),
+		})
+	return out
+
+
+func _on_lan_monster_states_received(map_id: String, states: Array) -> void:
+	if map_id != _current_map_id:
+		return
+	var count := mini(states.size(), _monsters.size())
+	for i: int in range(count):
+		var st: Dictionary = states[i]
+		var m := _monsters[i]
+		var new_hp := int(st.get("hp", m["hp"]))
+		m["hp"] = new_hp
+		m["enraged"] = bool(st.get("enraged", false))
+		var alive := new_hp > 0
+		m["body"].visible = alive
+		m["collision"].disabled = not alive
+		m["label"].visible = alive
+		if alive:
+			var pos_arr: Array = st.get("pos", [])
+			if pos_arr.size() >= 3:
+				m["body"].global_position = Vector3(float(pos_arr[0]), float(pos_arr[1]), float(pos_arr[2]))
+			_update_monster_label(m)
+
+
+func _on_lan_attack_intent(_peer_id: int, monster_idx: int, damage: int, is_skill: bool, skill_name: String) -> void:
+	if _lan_manager == null or _lan_manager.mode != "host":
+		return
+	if monster_idx < 0 or monster_idx >= _monsters.size():
+		return
+	if int(_monsters[monster_idx]["hp"]) <= 0:
+		return
+	_apply_damage_to_monster(monster_idx, damage, is_skill, skill_name, false)
+
+
+func _show_level_awards(result: Dictionary) -> void:
+	var text := "升至 Lv.%d，气功点 +%d" % [_pc.level, result.qigong_points]
+	if result.ascension_points > 0:
+		text += "，升天点 +%d" % result.ascension_points
+	_play_sfx("level_up")
+	_ui.show_toast(text, 3.2)
+	_ui.add_log(text + "。生命与内力已恢复。")
+
+
+func _on_lan_shared_rewards_awarded(xp_amount: int, practice: int, progress: int, monster_name: String) -> void:
+	if _pc == null or (xp_amount <= 0 and practice <= 0):
+		return
+	_award_practice(practice)
+	_award_ascension(progress)
+	var lv_res := _pc.grant_xp(xp_amount)
+	_pc.record_monster_kill(monster_name)
+	_hud_dirty = true
+	if _ui != null:
+		_ui.add_log("队伍共享击败 %s：获得 %d 经验。" % [monster_name, lv_res.credited])
+		if lv_res.get("leveled_up", false):
+			_show_level_awards(lv_res)
+
+
+func _sync_lan_ui_snapshot() -> void:
+	if _ui != null and _lan_manager != null:
+		_ui.update_lan_snapshot(_lan_manager.mode, _lan_manager.room_name, _lan_manager.room_port, _lan_manager.members, _lan_manager.party)
+
+
+func _on_party_create() -> void:
+	var res := _lan_manager.create_party({
+		"character_id": str(_pc.identity.get("character_id", "")),
+		"name": str(_pc.identity.get("name", "侠士")),
+		"level": _pc.level,
+		"peer_id": 1 if _lan_manager.mode == "host" else multiplayer.get_unique_id(),
+	})
+	if res.get("ok", false):
+		_sync_lan_ui_snapshot()
+		_ui.show_toast("已创建队伍（当前 1/6 人）。")
+		_ui.add_log("已创建队伍。")
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(str(res.get("error", "创建队伍失败")))
+
+
+func _on_party_invite(member_info: Dictionary) -> void:
+	if _lan_manager.party.get("members", []).is_empty():
+		_on_party_create()
+	var res := _lan_manager.add_party_member(member_info)
+	if res.get("ok", false):
+		_sync_lan_ui_snapshot()
+		_ui.show_toast("已邀请 %s 加入队伍。" % str(member_info.get("name", "侠客")))
+		_ui.add_log("%s 加入了队伍。" % str(member_info.get("name", "侠客")))
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(str(res.get("error", "邀请入队失败")))
+
+
+func _on_party_leave() -> void:
+	var cid := str(_pc.identity.get("character_id", ""))
+	var res := _lan_manager.remove_party_member(cid)
+	if res.get("ok", false):
+		_sync_lan_ui_snapshot()
+		_ui.show_toast("已退出当前队伍。")
+		_ui.add_log("已退出当前队伍。")
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(str(res.get("error", "退队失败")))
+
+
+func _on_element_stone(slot: String, element_type: String) -> void:
+	var res := _pc.apply_element_stone(slot, element_type)
+	_handle_simple_ui_result(res, "属性石赋予成功！", "属性赋予失败")
+
+
+func _on_awakening(slot: String, deity: String) -> void:
+	var res := _pc.awaken_equipment(slot, deity)
+	_handle_simple_ui_result(res, "四神觉醒成功！", "觉醒失败")
+
+
+func _on_qiyu_jade(slot: String, attr_type: String) -> void:
+	var res := _pc.socket_qiyu_jade(slot, attr_type)
+	_handle_simple_ui_result(res, "奇玉镶嵌成功！", "奇玉镶嵌失败")
+
+
+func _on_evolve_equipment(slot: String) -> void:
+	var res := _pc.evolve_equipment(slot)
+	_handle_simple_ui_result(res, "装备进化成功！", "装备进化失败")
+
+
+func _on_orb_equip(orb_index: int, orb_id: String) -> void:
+	var res := _pc.equip_orb(orb_index, orb_id)
+	_handle_simple_ui_result(res, "宝珠已镶入！", "宝珠镶入失败")
+
+
+func _on_orb_decompose(orb_index: int) -> void:
+	var res := _pc.decompose_orb(orb_index)
+	_handle_simple_ui_result(res, "宝珠已分解为强化石！", "宝珠分解失败")
+
+
+func _on_tianchi_elixir() -> void:
+	var res := _pc.use_tianchi_elixir()
+	_handle_simple_ui_result(res, "天池神丹生效！", "服用失败")
+
+
+func _on_repurchase(rep_index: int) -> void:
+	var res := _pc.repurchase_item(rep_index)
+	_handle_simple_ui_result(res, "复购成功！", "复购失败")
+
+
+func _on_pouch_deposit(inv_index: int) -> void:
+	var res := _pc.move_to_pouch(inv_index)
+	_handle_simple_ui_result(res, "已存入独立行囊！", "存入失败")
+
+
+func _on_pouch_withdraw(pouch_index: int) -> void:
+	var res := _pc.move_from_pouch(pouch_index)
+	_handle_simple_ui_result(res, "已从行囊取回！", "取回失败")
+
+
+func _on_tuling_save() -> void:
+	var p := _player.global_position
+	var res := _pc.save_tuling_slot(_current_map_id, _map_display_name(_current_map_id), [p.x, p.y, p.z], _player.rotation.y)
+	_handle_simple_ui_result(res, "已记录当前坐标到土灵符！", "记录失败")
+
+
+func _on_tuling_teleport(slot_index: int) -> void:
+	if slot_index < 0 or slot_index >= _pc.tuling_slots.size():
+		_ui.show_toast("土灵符记录无效")
+		return
+	var ts: Dictionary = _pc.tuling_slots[slot_index]
+	var target_map := str(ts.get("map_id", "xuanbo_world"))
+	if target_map != _current_map_id:
+		_travel_to_map(target_map)
+	var pos: Array = ts.get("position", [0.0, 0.0, 12.0])
+	if pos.size() >= 3:
+		_player.global_position = Vector3(float(pos[0]), float(pos[1]), float(pos[2]))
+		_sync_pc_location()
+	_ui.close_panel()
+	_ui.show_toast("土灵符传送至 %s！" % _map_display_name(_current_map_id))
+
+
+func _on_tuling_remove(slot_index: int) -> void:
+	var res := _pc.remove_tuling_slot(slot_index)
+	_handle_simple_ui_result(res, "已删除土灵符记录。", "删除失败")
+
+
+func _handle_simple_ui_result(res: Dictionary, ok_msg: String, fail_msg: String) -> void:
+	if res.get("ok", false):
+		_play_sfx("ui_confirm")
+		_save_progress(false)
+		_ui.show_toast(ok_msg)
+		_ui.refresh_open_panel(_pc)
+	else:
+		_ui.show_toast(str(res.get("error", fail_msg)))
 
 
 func apply_runtime_settings(settings: Dictionary) -> void:
@@ -1428,6 +2147,8 @@ func _spawn_gather_node(title: String, item_id: String, pos: Vector3, color: Col
 
 
 func _map_display_name(map_id: String) -> String:
+	if _official_map_names.has(map_id):
+		return str(_official_map_names[map_id])
 	match map_id:
 		"qianzhu_ridge": return "千竹岭"
 		"boss_sanctum": return "秘境首领殿"
@@ -1437,7 +2158,8 @@ func _map_display_name(map_id: String) -> String:
 
 
 func _travel_to_map(target_map_id: String) -> void:
-	if not target_map_id in ["xuanbo_world", "qianzhu_ridge", "boss_sanctum", "training_trial", "liuzheng_pass"] or target_map_id == _current_map_id:
+	var is_known := target_map_id in ["xuanbo_world", "qianzhu_ridge", "boss_sanctum", "training_trial", "liuzheng_pass"] or _official_map_names.has(target_map_id)
+	if not is_known or target_map_id == _current_map_id:
 		return
 	if _current_map_id == "training_trial":
 		_finish_training_trial()
@@ -1456,6 +2178,8 @@ func _travel_to_map(target_map_id: String) -> void:
 
 
 func _load_map_contents(map_id: String) -> void:
+	_cast = {}
+	_projectiles.clear()
 	_npcs.clear()
 	_monsters.clear()
 	_portals.clear()
@@ -1469,20 +2193,20 @@ func _load_map_contents(map_id: String) -> void:
 	if map_id == "training_trial":
 		_trial_timer = 60.0
 		_trial_kills = 0
-		_spawn_monster("试炼竹妖", BAMBOO_BEAST_MODEL_PATH, Vector3(-5.0, 0.0, -8.0), 85, 11, 60, 45, "material_enhance_stone")
-		_spawn_monster("试炼竹妖", BAMBOO_BEAST_MODEL_PATH, Vector3(5.0, 0.0, -8.0), 85, 11, 60, 45, "gather_spirit_herb")
-		_spawn_monster("试炼恶狼", WOLF_MODEL_PATH, Vector3(-4.0, 0.0, -16.0), 110, 14, 80, 60, "stone_diamond")
-		_spawn_monster("试炼恶狼", WOLF_MODEL_PATH, Vector3(4.0, 0.0, -16.0), 110, 14, 80, 60, "stone_cold_jade")
+		_spawn_monster("试炼竹妖", BAMBOO_BEAST_MODEL_PATH, Vector3(-5.0, 0.0, -8.0), 85, 11, 60, 45, "material_enhance_stone", 3)
+		_spawn_monster("试炼竹妖", BAMBOO_BEAST_MODEL_PATH, Vector3(5.0, 0.0, -8.0), 85, 11, 60, 45, "gather_spirit_herb", 3)
+		_spawn_monster("试炼恶狼", WOLF_MODEL_PATH, Vector3(-4.0, 0.0, -16.0), 110, 14, 80, 60, "stone_diamond", 4)
+		_spawn_monster("试炼恶狼", WOLF_MODEL_PATH, Vector3(4.0, 0.0, -16.0), 110, 14, 80, 60, "stone_cold_jade", 4)
 		_spawn_portal("退出修炼之门", "xuanbo_world", Vector3(0.0, 0.0, 16.0))
 	elif map_id == "boss_sanctum":
-		_spawn_monster("玄冥魔将", WOLF_MODEL_PATH, Vector3(0.0, 0.0, -16.0), 420, 26, 320, 350, "weapon_sword_xuanming", true)
+		_spawn_monster("玄冥魔将", WOLF_MODEL_PATH, Vector3(0.0, 0.0, -16.0), 420, 26, 320, 350, "weapon_sword_xuanming", 12, 12, true)
 		_spawn_portal("返回千竹岭", "qianzhu_ridge", Vector3(0.0, 0.0, 16.0))
 	elif map_id == "qianzhu_ridge":
 		_spawn_npc("凌云（千竹守卫）", "npc_qianzhu", Vector3(-4.0, 0.0, 10.0), CAO_BIN_MODEL_PATH, Color("#77d3b1"))
-		_spawn_monster("竹林巨兽", BAMBOO_BEAST_MODEL_PATH, Vector3(-6.5, 0.0, -12.0), 150, 18, 110, 80, "material_enhance_stone")
-		_spawn_monster("竹林巨兽", BAMBOO_BEAST_MODEL_PATH, Vector3(6.5, 0.0, -15.0), 150, 18, 110, 85, "loot_bamboo_core")
-		_spawn_monster("苍狼王", WOLF_MODEL_PATH, Vector3(-4.5, 0.0, -24.0), 190, 22, 150, 110, "material_enhance_stone")
-		_spawn_monster("苍狼王", WOLF_MODEL_PATH, Vector3(5.5, 0.0, -26.0), 190, 22, 150, 120, "material_enhance_stone")
+		_spawn_monster("竹林巨兽", BAMBOO_BEAST_MODEL_PATH, Vector3(-6.5, 0.0, -12.0), 150, 18, 110, 80, "material_enhance_stone", 5)
+		_spawn_monster("竹林巨兽", BAMBOO_BEAST_MODEL_PATH, Vector3(6.5, 0.0, -15.0), 150, 18, 110, 85, "loot_bamboo_core", 5)
+		_spawn_monster("苍狼王", WOLF_MODEL_PATH, Vector3(-4.5, 0.0, -24.0), 190, 22, 150, 110, "material_enhance_stone", 6, 3)
+		_spawn_monster("苍狼王", WOLF_MODEL_PATH, Vector3(5.5, 0.0, -26.0), 190, 22, 150, 120, "material_enhance_stone", 6, 3)
 		_spawn_gather_node("玄铁矿脉", "gather_iron_ore", Vector3(-10.0, 0.0, -6.0), Color("#7f8fa6"))
 		_spawn_gather_node("玄铁矿脉", "gather_iron_ore", Vector3(10.0, 0.0, -18.0), Color("#7f8fa6"))
 		_spawn_gather_node("灵草丛", "gather_spirit_herb", Vector3(-9.0, 0.0, -18.0), Color("#2ed573"))
@@ -1491,15 +2215,30 @@ func _load_map_contents(map_id: String) -> void:
 	elif map_id == "liuzheng_pass":
 		_spawn_npc("银娇龙（行脚补给）", "npc_shop", Vector3(-4.5, 0.0, 10.0), CAO_BIN_MODEL_PATH, Color("#e8c373"))
 		_spawn_npc("卫青（柳正守卫）", "npc_liuzheng", Vector3(4.5, 0.0, 10.0), CAO_BIN_MODEL_PATH, Color("#e88c73"))
-		_spawn_monster("血狼妖", WOLF_MODEL_PATH, Vector3(-6.0, 0.0, -10.0), 240, 26, 185, 140, "ring_liuzheng_blood")
-		_spawn_monster("铁甲竹魔", BAMBOO_BEAST_MODEL_PATH, Vector3(6.0, 0.0, -12.0), 280, 28, 210, 155, "armor_liuzheng_plate")
-		_spawn_monster("铁甲竹魔", BAMBOO_BEAST_MODEL_PATH, Vector3(-5.0, 0.0, -22.0), 280, 28, 210, 155, "stone_cold_jade")
-		_spawn_monster("柳正镇关兽", WOLF_MODEL_PATH, Vector3(0.0, 0.0, -26.0), 360, 32, 280, 220, "material_luck_charm", true)
+		_spawn_monster("血狼妖", WOLF_MODEL_PATH, Vector3(-6.0, 0.0, -10.0), 240, 26, 185, 140, "ring_liuzheng_blood", 8)
+		_spawn_monster("铁甲竹魔", BAMBOO_BEAST_MODEL_PATH, Vector3(6.0, 0.0, -12.0), 280, 28, 210, 155, "armor_liuzheng_plate", 9)
+		_spawn_monster("铁甲竹魔", BAMBOO_BEAST_MODEL_PATH, Vector3(-5.0, 0.0, -22.0), 280, 28, 210, 155, "stone_cold_jade", 9)
+		_spawn_monster("柳正镇关兽", WOLF_MODEL_PATH, Vector3(0.0, 0.0, -26.0), 360, 32, 280, 220, "material_luck_charm", 10, 12, true)
 		_spawn_gather_node("玄铁矿脉", "gather_iron_ore", Vector3(-10.0, 0.0, -6.0), Color("#7f8fa6"))
 		_spawn_gather_node("灵草丛", "gather_spirit_herb", Vector3(10.0, 0.0, -6.0), Color("#2ed573"))
 		_spawn_portal("返回泫勃派", "xuanbo_world", Vector3(0.0, 0.0, 16.0))
 		_spawn_portal("前往千竹岭", "qianzhu_ridge", Vector3(8.5, 0.0, 12.0))
 		_spawn_portal("秘境首领殿", "boss_sanctum", Vector3(0.0, 0.0, -32.0))
+	elif map_id != "xuanbo_world" and _official_map_names.has(map_id):
+		var map_cn := str(_official_map_names[map_id])
+		var is_training := map_id.begins_with("training_")
+		var tier := 2 if is_training else 3
+		var reward_level: int = PlayableCharacter.MARTIAL.rooms[map_id] if is_training else tier * 4
+		_spawn_npc("行脚补给", "shop", Vector3(-4.5, 0.0, 10.0), CAO_BIN_MODEL_PATH, Color("#e8c373"))
+		if map_id == "nanlin_forest":
+			_spawn_npc("月宫姮娥（升天初始化）", "reset_vendor", Vector3(4.5, 0, 10), CAO_BIN_MODEL_PATH, Color("#efcf81"))
+		_spawn_monster("%s巡守" % map_cn, WOLF_MODEL_PATH, Vector3(-6.0, 0.0, -10.0), 180 * tier, 16 * tier, 140 * tier, 90 * tier, "material_enhance_stone", reward_level)
+		_spawn_monster("%s巨兽" % map_cn, BAMBOO_BEAST_MODEL_PATH, Vector3(6.0, 0.0, -14.0), 210 * tier, 18 * tier, 165 * tier, 110 * tier, "material_fire_stone", reward_level, 3)
+		var boss: Dictionary = REGION_BOSSES.get(map_id, {"name": "%s头领" % map_cn, "level": reward_level})
+		_spawn_monster(boss.name, WOLF_MODEL_PATH, Vector3(0.0, 0.0, -24.0), 320 * tier, 24 * tier, 250 * tier, 180 * tier, "orb_attack_t1", boss.level, 12, true)
+		_spawn_gather_node("玄铁矿脉", "gather_iron_ore", Vector3(-10.0, 0.0, -6.0), Color("#7f8fa6"))
+		_spawn_gather_node("灵草丛", "gather_spirit_herb", Vector3(10.0, 0.0, -6.0), Color("#2ed573"))
+		_spawn_portal("返回泫勃派", "xuanbo_world", Vector3(0.0, 0.0, 16.0))
 	else:
 		_build_npcs()
 		_build_monsters()
@@ -1578,11 +2317,11 @@ func _refresh_hud() -> void:
 		var m := _monsters[_selected_monster_index]
 		if m["hp"] > 0:
 			target_info = {"name": m["name"], "hp": m["hp"], "max_hp": m["max_hp"]}
-	_ui.update_hud(_pc, zone_text, _skill_cd, target_info, _skill_2_cd, _skill_3_cd, _skill_4_cd)
+	_ui.update_hud(_pc, zone_text, _skill_cooldown(_pc.skill), target_info, _skill_cooldown(_pc.skill_2), _skill_cooldown(_pc.skill_3), _skill_cooldown(_pc.skill_4))
 
 
 func _begin_dodge() -> void:
-	if _dodge_timer > 0.0:
+	if _dodge_timer > 0.0 or not _cast.is_empty():
 		return
 	var input_vec := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	if input_vec.length_squared() > 0.0:
@@ -1948,6 +2687,7 @@ func _build_ui() -> void:
 		exit_requested.emit()
 	)
 	_ui.qigong_allocate_requested.connect(_on_qigong_allocate)
+	_ui.qigong_training_requested.connect(_on_qigong_training)
 	_ui.item_use_requested.connect(_on_use_item)
 	_ui.item_equip_requested.connect(_on_equip_item)
 	_ui.item_discard_requested.connect(_on_discard_item)
@@ -1973,6 +2713,10 @@ func _build_ui() -> void:
 	_ui.warehouse_deposit_item_requested.connect(_on_warehouse_deposit_item)
 	_ui.warehouse_withdraw_item_requested.connect(_on_warehouse_withdraw_item)
 	_ui.hotbar_action_requested.connect(_on_hotbar_action)
+	_ui.train_skill_requested.connect(_on_train_skill)
+	_ui.ascension_exchange_requested.connect(_on_ascension_exchange)
+	_ui.ascension_reset_requested.connect(func(quote: Dictionary): _on_ascension_exchange("reset", 1, "", quote))
+	_ui.assign_skill_requested.connect(_on_assign_skill)
 	_ui.bounty_accept_requested.connect(_on_bounty_accept)
 	_ui.bounty_turn_in_requested.connect(_on_bounty_turn_in)
 	_ui.qianzhu_accept_requested.connect(_on_qianzhu_accept)
@@ -1993,6 +2737,66 @@ func _build_ui() -> void:
 	_ui.customization_apply_requested.connect(_on_customization_apply)
 	_ui.customization_clear_overrides_requested.connect(_on_customization_clear_overrides)
 	_ui.customization_import_requested.connect(_on_customization_import)
+	_lan_manager = TradeSession.new()
+	_lan_manager.name = "LanSessionManager"
+	add_child(_lan_manager)
+	_lan_manager.setup(_pc, _save_progress.bind(false), _trade_presence)
+	_ui.trade_session = _lan_manager
+	_lan_manager.notice.connect(func(message: String):
+		_ui.show_toast(message)
+		_ui.add_log(message)
+	)
+	_lan_manager.trade_updated.connect(func(trade: Dictionary):
+		_has_move_destination = false
+		_hud_dirty = true
+		if not trade.is_empty() and _ui.get_current_panel_id() != "lan":
+			_ui.open_panel("lan", _pc)
+		elif _ui.get_current_panel_id() == "lan":
+			_ui.refresh_open_panel(_pc)
+	)
+	_lan_manager.roster_changed.connect(func():
+		if _ui.get_current_panel_id() == "lan":
+			_ui.refresh_open_panel(_pc)
+	)
+	_lan_manager.member_joined.connect(_on_lan_member_joined)
+	_lan_manager.member_left.connect(_on_lan_member_left)
+	_lan_manager.member_state_updated.connect(_on_lan_member_state_updated)
+	_lan_manager.monster_states_received.connect(_on_lan_monster_states_received)
+	_lan_manager.attack_intent_received.connect(_on_lan_attack_intent)
+	_lan_manager.shared_rewards_awarded.connect(_on_lan_shared_rewards_awarded)
+	_lan_manager.chat_received.connect(func(ch: String, sender: String, txt: String, _is_npc: bool):
+		_ui.add_log("[%s] %s：%s" % [ch, sender, txt])
+	)
+	_lan_manager.connection_rejected.connect(func(reason: String):
+		_clear_remote_players()
+		_ui.show_toast(reason)
+		_ui.add_log("联机提示：%s" % reason)
+	)
+	_lan_manager.room_left.connect(_clear_remote_players)
+	_ui.lan_host_requested.connect(_on_lan_host)
+	_ui.lan_join_requested.connect(_on_lan_join)
+	_ui.lan_leave_requested.connect(_on_lan_leave)
+	_ui.party_create_requested.connect(_on_party_create)
+	_ui.party_invite_requested.connect(_on_party_invite)
+	_ui.party_leave_requested.connect(_on_party_leave)
+	_lan_manager.party_updated.connect(func(_p: Dictionary): _sync_lan_ui_snapshot())
+	_lan_manager.member_joined.connect(func(_m: Dictionary): _sync_lan_ui_snapshot())
+	_lan_manager.member_left.connect(func(_pid: int): _sync_lan_ui_snapshot())
+	_lan_manager.room_created.connect(func(_info: Dictionary): _sync_lan_ui_snapshot())
+	_lan_manager.room_left.connect(_sync_lan_ui_snapshot)
+	_ui.element_stone_requested.connect(_on_element_stone)
+	_ui.awakening_requested.connect(_on_awakening)
+	_ui.qiyu_jade_requested.connect(_on_qiyu_jade)
+	_ui.evolve_equipment_requested.connect(_on_evolve_equipment)
+	_ui.orb_equip_requested.connect(_on_orb_equip)
+	_ui.orb_decompose_requested.connect(_on_orb_decompose)
+	_ui.tianchi_elixir_requested.connect(_on_tianchi_elixir)
+	_ui.repurchase_requested.connect(_on_repurchase)
+	_ui.pouch_deposit_requested.connect(_on_pouch_deposit)
+	_ui.pouch_withdraw_requested.connect(_on_pouch_withdraw)
+	_ui.tuling_save_requested.connect(_on_tuling_save)
+	_ui.tuling_teleport_requested.connect(_on_tuling_teleport)
+	_ui.tuling_remove_requested.connect(_on_tuling_remove)
 	add_child(_ui)
 
 
@@ -2123,6 +2927,8 @@ func _build_player() -> void:
 
 
 func _build_npcs() -> void:
+	_spawn_npc("泫勃派门主（武功与气功秘籍）", "manual_vendor", Vector3(0, 0, 5), CAO_BIN_MODEL_PATH, Color("#efcf81"))
+	_spawn_npc("平十指（长白山参）", "ginseng_vendor", Vector3(0, 0, 17), CAO_BIN_MODEL_PATH, Color("#8ef0d0"))
 	_spawn_npc("曹彬（任务）", "npc_quest", Vector3(-4.5, 0.0, 9.5), CAO_BIN_MODEL_PATH, Color("#9fcbb0"))
 	_spawn_npc("银娇龙（补给商）", "shop", Vector3(4.5, 0.0, 9.5), CAO_BIN_MODEL_PATH, Color("#e0b858"))
 	_spawn_npc("刀剑笑（铁匠）", "blacksmith", Vector3(-6.8, 0.0, 14.0), CAO_BIN_MODEL_PATH, Color("#d98268"))
@@ -2167,11 +2973,11 @@ func _spawn_npc(title: String, panel_id: String, pos: Vector3, model_path: Strin
 
 
 func _build_monsters() -> void:
-	_spawn_monster("野猪", BOAR_MODEL_PATH, Vector3(-5.5, 0.0, -10.0), 75, 10, 45, 30, "loot_boar_tusk")
-	_spawn_monster("野猪", BOAR_MODEL_PATH, Vector3(6.5, 0.0, -14.0), 75, 10, 45, 35, "loot_boar_tusk")
-	_spawn_monster("竹林兽", BAMBOO_BEAST_MODEL_PATH, Vector3(-4.0, 0.0, -20.0), 95, 13, 65, 45, "loot_bamboo_core")
-	_spawn_monster("竹林兽", BAMBOO_BEAST_MODEL_PATH, Vector3(5.0, 0.0, -22.0), 95, 13, 65, 50, "loot_bamboo_core")
-	_spawn_monster("山狼头领", WOLF_MODEL_PATH, Vector3(0.0, 0.0, -27.0), 135, 16, 95, 75, "material_enhance_stone")
+	_spawn_monster("野猪", BOAR_MODEL_PATH, Vector3(-5.5, 0.0, -10.0), 75, 10, 45, 30, "loot_boar_tusk", 1)
+	_spawn_monster("野猪", BOAR_MODEL_PATH, Vector3(6.5, 0.0, -14.0), 75, 10, 45, 35, "loot_boar_tusk", 1)
+	_spawn_monster("竹林兽", BAMBOO_BEAST_MODEL_PATH, Vector3(-4.0, 0.0, -20.0), 95, 13, 65, 45, "loot_bamboo_core", 2)
+	_spawn_monster("竹林兽", BAMBOO_BEAST_MODEL_PATH, Vector3(5.0, 0.0, -22.0), 95, 13, 65, 50, "loot_bamboo_core", 2)
+	_spawn_monster("山狼头领", WOLF_MODEL_PATH, Vector3(0.0, 0.0, -27.0), 135, 16, 95, 75, "material_enhance_stone", 3, 3)
 
 
 func _spawn_monster(
@@ -2183,6 +2989,8 @@ func _spawn_monster(
 	xp: int,
 	silver: int,
 	loot_id: String,
+	reward_level: int,
+	reward_factor: int = 1,
 	is_boss: bool = false
 ) -> void:
 	var body := CharacterBody3D.new()
@@ -2227,6 +3035,8 @@ func _spawn_monster(
 		"base_attack": attack,
 		"enraged": false,
 		"xp": xp,
+		"practice": PlayableCharacter.MARTIAL.practice_by_level[reward_level - 1] * reward_factor,
+		"reward_level": reward_level, "progress": 500 * reward_factor,
 		"silver": silver,
 		"loot_id": loot_id,
 		"aggro": false,
@@ -2241,6 +3051,8 @@ func _spawn_monster(
 		"telegraph_ring": null,
 	}
 	_update_monster_label(monster)
+	if PlayableCharacter.MARTIAL.rooms.has(_current_map_id):
+		monster.defense = 3 * reward_level
 	_monsters.append(monster)
 
 
@@ -2269,16 +3081,7 @@ func _update_boss_telegraph(m: Dictionary, delta: float, player_pos: Vector3) ->
 				var eff := _pc.effective_stats()
 				var mult := 1.85 if enraged else 1.6
 				var boss_dmg := maxi(6, roundi(float(m["attack"]) * mult) - int(eff["defense"]) / 3)
-				_pc.hp = maxi(0, _pc.hp - boss_dmg)
-				_play_sfx("hurt")
-				_ui.add_log("%s 蓄力重击命中！受到 %d 点重伤！" % [m["name"], boss_dmg])
-				if _pc.hp <= 0:
-					_pc.hp = maxi(1, int(eff["max_hp"] * 0.5))
-					_pc.mp = maxi(0, int(eff["max_mp"] * 0.5))
-					_player.global_position = Vector3(0.0, 0.0, 12.0)
-					_has_move_destination = false
-					m["aggro"] = false
-					_ui.show_toast("重伤垂危，已送回入口安全区休养！", 3.5)
+				_take_monster_hit(m, boss_dmg * 100 / (100 + eff.gangqi), eff, "蓄力重击")
 			else:
 				_ui.show_toast("成功闪避 %s 的蓄力重击！" % m["name"], 2.2)
 		return

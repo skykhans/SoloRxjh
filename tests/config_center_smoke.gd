@@ -32,6 +32,7 @@ func _run() -> void:
 		"route": "zheng",
 		"silver": 500000,
 		"martial_merit": 2500,
+		"practice": 3000,
 		"explicit": {"attack": 999, "max_hp": 8888},
 		"grant_item_id": "material_enhance_stone",
 		"grant_item_qty": 10,
@@ -55,6 +56,8 @@ func _run() -> void:
 
 	# 3. Export & Import preset round-trip + reject invalid preset
 	var preset: Dictionary = pc.export_customization_preset()
+	if not _require(preset.practice == 3000 and not pc.apply_customization_draft({"practice": 1.5}).ok and pc.practice == 3000, "Practice must round-trip as an integer"):
+		return
 	var bad_preset := preset.duplicate(true)
 	bad_preset["character_id"] = "hack"
 	if not _require(not pc.import_customization_preset(bad_preset).get("ok", true), "Preset with forbidden character_id must be rejected"):

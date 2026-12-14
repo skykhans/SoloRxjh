@@ -20,8 +20,6 @@ static func append_experience_awards(
 ) -> Dictionary:
 	if not history_before is Dictionary or history_before.size() != 2:
 		return _failure("Level award history must contain exactly two fields.")
-	if not level_records is Array or level_records.size() != MAX_LEVEL:
-		return _failure("Level award records must cover levels 1 through 180.")
 	if not _is_safe_integer(history_before.get("covered_level"), 1, MAX_LEVEL):
 		return _failure("Covered level is outside the supported range.")
 	if not _is_safe_integer(level_before, 1, MAX_LEVEL):
@@ -32,7 +30,7 @@ static func append_experience_awards(
 		return _failure("Rank before the experience transaction is invalid.")
 	if int(level_after) < int(level_before):
 		return _failure("Experience transactions cannot reduce the character level.")
-	var records_check: Dictionary = _validate_level_records(level_records)
+	var records_check: Dictionary = validate_level_records(level_records)
 	if not records_check["ok"]:
 		return records_check
 
@@ -184,7 +182,9 @@ static func _validate_level_record(record: Variant, expected_level: int) -> Dict
 	return {"ok": true}
 
 
-static func _validate_level_records(level_records: Array) -> Dictionary:
+static func validate_level_records(level_records: Variant) -> Dictionary:
+	if not level_records is Array or level_records.size() != MAX_LEVEL:
+		return _failure("Level award records must cover levels 1 through 180.")
 	for level_index: int in range(MAX_LEVEL):
 		var record_check: Dictionary = _validate_level_record(
 			level_records[level_index],

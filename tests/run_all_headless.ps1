@@ -36,7 +36,15 @@ $scriptTests = @(
 	"strict_json.gd",
 	"xuanbo_city_smoke.gd",
 	"multiclass_skills_smoke.gd",
-	"map_and_blacksmith_smoke.gd"
+	"martial_catalog_smoke.gd",
+	"ordinary_martial_smoke.gd",
+	"ascended_martial_smoke.gd",
+	"qigong_smoke.gd",
+	"map_and_blacksmith_smoke.gd",
+	"config_center_smoke.gd",
+	"equipment_15tier_smoke.gd",
+	"lan_party_trade_smoke.gd",
+	"lan_loopback_smoke.gd"
 )
 
 New-Item -ItemType Directory -Path $testRoot | Out-Null
@@ -44,20 +52,35 @@ try {
 	$env:TEMP = $testRoot
 	$env:APPDATA = $testRoot
 	$env:LOCALAPPDATA = $testRoot
-	$versionOutput = & $godotPath --headless --version 2>&1 | Out-String
-	if ($LASTEXITCODE -ne 0 -or $versionOutput.Trim() -ne "4.7.2.stable.official.ed1daf0bf") {
+	function Invoke-GodotCheck {
+		param([string[]]$GodotArgs)
+		$prevPref = $ErrorActionPreference
+		$ErrorActionPreference = "Continue"
+		try {
+			$out = & $godotPath @GodotArgs 2>&1 | Out-String
+			$rc = $LASTEXITCODE
+		}
+		finally {
+			$ErrorActionPreference = $prevPref
+		}
+		return @{ Output = $out; ExitCode = $rc }
+	}
+
+	$verRes = Invoke-GodotCheck @("--headless", "--version")
+	$versionOutput = $verRes.Output
+	if ($verRes.ExitCode -ne 0 -or $versionOutput.Trim() -ne "4.7.2.stable.official.ed1daf0bf") {
 		throw "Unexpected Godot version: $versionOutput"
 	}
 
-	$importOutput = & $godotPath --headless --editor --path $projectPath --import 2>&1 | Out-String
-	if ($LASTEXITCODE -ne 0 -or $importOutput -match '(?m)^ERROR:|SCRIPT ERROR:') {
-		throw "Godot editor import check failed:`n$importOutput"
+	$impRes = Invoke-GodotCheck @("--headless", "--editor", "--path", $projectPath, "--import")
+	if ($impRes.ExitCode -ne 0 -or $impRes.Output -match '(?m)^ERROR:|SCRIPT ERROR:') {
+		throw "Godot editor import check failed:`n$($impRes.Output)"
 	}
 
 	foreach ($testName in $scriptTests) {
-		$testOutput = & $godotPath --headless --path $projectPath --script "res://tests/$testName" 2>&1 | Out-String
-		if ($LASTEXITCODE -ne 0 -or $testOutput -match '(?m)^ERROR:|SCRIPT ERROR:') {
-			throw "Headless test failed: $testName`n$testOutput"
+		$res = Invoke-GodotCheck @("--headless", "--path", $projectPath, "--script", "res://tests/$testName")
+		if ($res.ExitCode -ne 0 -or $res.Output -match '(?m)^ERROR:|SCRIPT ERROR:') {
+			throw "Headless test failed: $testName`n$($res.Output)"
 		}
 		"PASS $testName"
 	}
@@ -65,13 +88,13 @@ try {
 	foreach ($testName in $profileTests) {
 		$saveRoot = Join-Path $testRoot ([guid]::NewGuid().ToString("N"))
 		if ($testName -in "settings_menu_smoke.gd", "legacy_profile_smoke.gd", "e2e_playable_loop_smoke.gd") {
-			$testOutput = & $godotPath --headless --path $projectPath --script "res://tests/$testName" -- --save-dir $saveRoot 2>&1 | Out-String
+			$res = Invoke-GodotCheck @("--headless", "--path", $projectPath, "--script", "res://tests/$testName", "--", "--save-dir", $saveRoot)
 		}
 		else {
-			$testOutput = & $godotPath --headless --path $projectPath --script "res://tests/$testName" -- $saveRoot 2>&1 | Out-String
+			$res = Invoke-GodotCheck @("--headless", "--path", $projectPath, "--script", "res://tests/$testName", "--", $saveRoot)
 		}
-		if ($LASTEXITCODE -ne 0 -or $testOutput -match '(?m)^ERROR:|SCRIPT ERROR:') {
-			throw "Headless test failed: $testName`n$testOutput"
+		if ($res.ExitCode -ne 0 -or $res.Output -match '(?m)^ERROR:|SCRIPT ERROR:') {
+			throw "Headless test failed: $testName`n$($res.Output)"
 		}
 		"PASS $testName"
 	}

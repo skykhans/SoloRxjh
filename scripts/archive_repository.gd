@@ -1358,6 +1358,12 @@ func delete_playable_character(
 					break
 			if removed_idx == -1:
 				return _failure("未找到要删除的角色。")
+			var trade: Dictionary = chars[removed_idx].playable_state.get("player_trade", {})
+			if not trade.get("pending", {}).is_empty():
+				return _failure("请先回到原房间完成待决交易。")
+			for entry: Dictionary in trade.get("journal", {}).values():
+				if entry.get("acks", []).size() != 2:
+					return _failure("仍有玩家未确认交易结果，请先重开原房间完成结算。")
 			chars.remove_at(removed_idx)
 			candidate["character_deletion_events"].append({
 				"character_id": character_id,

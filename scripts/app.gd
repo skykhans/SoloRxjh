@@ -6,6 +6,7 @@ const RESOURCE_MANIFEST_PATH: String = "res://assets/config/resources.json"
 const CONFIG_LOADER: Script = preload("res://scripts/config_loader.gd")
 const RULES_MANIFEST := preload("res://scripts/rules_manifest.gd")
 const CHARACTER_CATALOG := preload("res://scripts/character_template_catalog.gd")
+const MARTIAL_CATALOG := preload("res://scripts/gameplay/martial_catalog.gd")
 const SETTINGS_CONFIG := preload("res://scripts/settings_config.gd")
 const ARCHIVE_REPOSITORY := preload("res://scripts/archive_repository.gd")
 const ARCHIVE_MENU: Script = preload("res://scripts/archive_menu.gd")
@@ -197,6 +198,8 @@ static func validate_runtime_config(config_dir: String = CONFIG_DIRECTORY) -> St
 		CHARACTER_CATALOG.STORY_PATH: CHARACTER_CATALOG.validate_story,
 		CHARACTER_CATALOG.MAP_NAMES_PATH: CHARACTER_CATALOG.validate_map_names,
 		SETTINGS_CONFIG.PATH: SETTINGS_CONFIG.validate_config,
+		MARTIAL_CATALOG.PATH: MARTIAL_CATALOG.validate,
+		MARTIAL_CATALOG.ORDINARY_PATH: MARTIAL_CATALOG.validate_ordinary,
 	}
 	if config_dir == CONFIG_DIRECTORY:
 		for path: String in validators:

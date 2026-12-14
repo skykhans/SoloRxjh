@@ -6,7 +6,33 @@ const CONFIG_LOADER := preload("res://scripts/config_loader.gd")
 const IDENTITY_VALIDATOR := preload("res://scripts/character_identity_validator.gd")
 const CHARACTER_CATALOG := preload("res://scripts/character_template_catalog.gd")
 
-const ITEM_CATALOG := {
+const MARTIAL := preload("res://scripts/gameplay/martial_catalog.gd")
+const QIGONG := preload("res://scripts/gameplay/qigong_catalog.gd")
+const GINSENG := "changbai_ginseng"
+const GINSENG_PRICE := 100000
+const AWARDS := preload("res://scripts/gameplay/level_award_history.gd")
+const PRACTICE_LIMIT := 9007199254740991
+const STONE := "heavenly_stone"
+const RESET_TOKEN := "ascension_skill_reset_token"
+const RESET_PRICE := 1000000
+const PROGRESS_PER_STONE := 10000
+static var ITEM_CATALOG := {
+	GINSENG: {"name": "长白山参", "category": "material", "stack": 99, "grams": 10, "description": "角色绑定，在气功页预览并洗点。"},
+	STONE: {"name": "天机石", "category": "material", "stack": 9999, "grams": 1, "description": "角色绑定，可在武学录中转换升天点。"},
+	RESET_TOKEN: {"name": "升天武功初始化符", "category": "material", "stack": 99, "grams": 10, "description": "角色绑定，武学录中重置升天武功并返还天机石。"},
+	"weapon_blade_straight": {"name": "直刀", "class_id": "blade", "category": "equipment", "slot": "weapon", "attack_bonus": 8, "description": "本职业初始装备"},
+	"weapon_spear_wood": {"name": "木枪", "class_id": "spear", "category": "equipment", "slot": "weapon", "attack_bonus": 12, "description": "本职业初始装备"},
+	"weapon_staff_wood": {"name": "木杖", "class_id": "physician", "category": "equipment", "slot": "weapon", "attack_bonus": 8, "description": "本职业初始装备"},
+	"weapon_bow_bamboo": {"name": "竹弓", "class_id": "archer", "category": "equipment", "slot": "weapon", "attack_bonus": 11, "description": "本职业初始装备"},
+	"weapon_short_blade": {"name": "短刃", "class_id": "assassin", "category": "equipment", "slot": "weapon", "attack_bonus": 9, "description": "本职业初始装备"},
+	"weapon_zither_nameless": {"name": "无名玄琴", "class_id": "musician", "category": "equipment", "slot": "weapon", "attack_bonus": 10, "description": "本职业初始装备"},
+	"weapon_gauntlets_black_leather": {"name": "黑皮手套", "class_id": "fighter", "category": "equipment", "slot": "weapon", "attack_bonus": 12, "description": "本职业初始装备"},
+	"weapon_fire_dragon_sealed": {"name": "火龙刀(封印)", "class_id": "han_feiguan", "category": "equipment", "slot": "weapon", "attack_bonus": 16, "description": "本职业初始装备"},
+	"weapon_flower_sword_sealed": {"name": "伏魔花灵剑（封印）", "class_id": "tan_hualing", "category": "equipment", "slot": "weapon", "attack_bonus": 15, "description": "本职业初始装备"},
+	"weapon_black_tortoise_bow_sealed": {"name": "玄武破天弓（封印）", "class_id": "mei_liuzhen", "category": "equipment", "slot": "weapon", "attack_bonus": 14, "description": "本职业初始装备"},
+	"weapon_soul_spear_sealed": {"name": "追魂五星枪（封印）", "class_id": "lu_fenglang", "category": "equipment", "slot": "weapon", "attack_bonus": 15, "description": "本职业初始装备"},
+	"weapon_cold_jade_staff_sealed": {"name": "寒玉神杖（封印）", "class_id": "dongling_shennv", "category": "equipment", "slot": "weapon", "attack_bonus": 15, "description": "本职业初始装备"},
+	"weapon_blood_orb_sealed": {"name": "血雨丸(封印)(甄凤柏)", "class_id": "zhen_fengbai", "category": "equipment", "slot": "weapon", "attack_bonus": 14, "description": "本职业初始装备"},
 	"consumable_hp_small": {
 		"name": "金创药（小）",
 		"category": "consumable",
@@ -26,6 +52,7 @@ const ITEM_CATALOG := {
 		"description": "恢复 60 点内力值",
 	},
 	"weapon_sword_wood": {
+		"class_id": "sword",
 		"name": "木剑",
 		"category": "equipment",
 		"slot": "weapon",
@@ -36,6 +63,7 @@ const ITEM_CATALOG := {
 		"description": "新手剑客佩剑，攻击 +6",
 	},
 	"weapon_sword_iron": {
+		"class_id": "sword",
 		"name": "青锋铁剑",
 		"category": "equipment",
 		"slot": "weapon",
@@ -84,7 +112,7 @@ const ITEM_CATALOG := {
 		"category": "material",
 		"buy_price": 150,
 		"sell_price": 50,
-		"description": "用于在铁匠铺强化已穿戴武器或防具（最高 +5）",
+		"description": "用于在铁匠铺强化已穿戴武器或防具（最高 +15）",
 	},
 	"inner_cotton": {
 		"name": "粗布内甲",
@@ -152,6 +180,7 @@ const ITEM_CATALOG := {
 		"description": "铁匠铺强化时使用，提升 +20% 强化成功率",
 	},
 	"weapon_sword_xuanming": {
+		"class_id": "sword",
 		"name": "玄冥神剑",
 		"category": "equipment",
 		"slot": "weapon",
@@ -163,6 +192,7 @@ const ITEM_CATALOG := {
 		"description": "秘境首领掉落神兵，攻击 +28",
 	},
 	"weapon_sword_true_xuanming": {
+		"class_id": "sword",
 		"name": "真·玄冥神剑",
 		"category": "equipment",
 		"slot": "weapon",
@@ -457,11 +487,23 @@ const QIGONG_DEFINITIONS := [
 	{"id": "yihua", "name": "移花接木", "effect": "每点 +15 生命上限"},
 ]
 const CLASS_QIGONG_MAP := {
-	"sword": {"id": "jian_xin", "name": "剑心通明", "effect": "剑客专精：每点 +2 攻击、+3% 技能暴击"},
-	"blade": {"id": "kuang_dao", "name": "霸体刀意", "effect": "刀客专精：每点 +3 防御、+12 生命上限"},
-	"spear": {"id": "po_jun", "name": "灵动枪魂", "effect": "枪客专精：每点 +3 攻击、+1% 暴击"},
-	"physician": {"id": "miao_shou", "name": "妙手回春", "effect": "医师专精：每点 +18 内力上限、+5 技能治疗"},
+	"sword": {"id": "jian_xin", "name": "剑心通明", "effect": "剑客专精：每点 +2 攻击、+3% 技能暴击", "bonuses": {"attack": 2, "crit": 3}},
+	"blade": {"id": "kuang_dao", "name": "霸体刀意", "effect": "刀客专精：每点 +3 防御、+12 生命上限", "bonuses": {"defense": 3, "max_hp": 12}},
+	"spear": {"id": "po_jun", "name": "灵动枪魂", "effect": "枪客专精：每点 +3 攻击、+1% 暴击", "bonuses": {"attack": 3, "crit": 1}},
+	"physician": {"id": "miao_shou", "name": "妙手回春", "effect": "医师专精：每点 +18 内力上限、+5 技能治疗", "bonuses": {"max_mp": 18, "heal": 5}},
+	"archer": {"id": "baibu_chuanyang", "name": "百步穿杨", "effect": "弓手专精：每点 +3 攻击、+2% 暴击", "bonuses": {"attack": 3, "crit": 2}},
+	"assassin": {"id": "ying_wu", "name": "暗影杀意", "effect": "刺客专精：每点 +3 攻击、+2% 暴击", "bonuses": {"attack": 3, "crit": 2}},
+	"musician": {"id": "qin_yin", "name": "余音绕梁", "effect": "乐师专精：每点 +16 内力上限、+2 攻击", "bonuses": {"max_mp": 16, "attack": 2}},
+	"fighter": {"id": "tie_quan", "name": "铁拳破风", "effect": "格斗家专精：每点 +2 攻击、+2 防御", "bonuses": {"attack": 2, "defense": 2}},
+	"han_feiguan": {"id": "huolong_xue", "name": "火龙真气", "effect": "韩飞官专精：每点 +3 攻击、+10 生命上限", "bonuses": {"attack": 3, "max_hp": 10}},
+	"tan_hualing": {"id": "fumo_jian", "name": "伏魔剑意", "effect": "谭花灵专精：每点 +3 攻击、+2% 暴击", "bonuses": {"attack": 2, "crit": 3}},
+	"mei_liuzhen": {"id": "xuanwu_zhengqi", "name": "玄武正气", "effect": "梅柳真专精：每点 +2 防御、+15 生命上限", "bonuses": {"defense": 2, "max_hp": 15}},
+	"lu_fenglang": {"id": "fenglang_qiang", "name": "风郎枪诀", "effect": "卢风郎专精：每点 +3 攻击、+1% 暴击", "bonuses": {"attack": 3, "crit": 1}},
+	"zhen_fengbai": {"id": "zhenmo_baqi", "name": "镇魔霸气", "effect": "甄凤柏专精：每点 +2 攻击、+2 防御", "bonuses": {"attack": 2, "defense": 2}},
+	"dongling_shennv": {"id": "shennv_lingguang", "name": "神女灵光", "effect": "东陵神女专精：每点 +18 内力上限、+5 治疗", "bonuses": {"max_mp": 18, "heal": 5}},
 }
+const FIRST_ASCENSION_RANK := 6
+const ASCENSION_QIGONG_DEF := {"id": "anti_qigong", "name": "破天反气功", "effect": "升天专精：每点 +4 攻击、+3 防御"}
 
 var identity: Dictionary = {}
 var class_name_cn: String = "剑客"
@@ -471,10 +513,27 @@ var route: String = "unselected"
 var xp: int = 0
 var xp_to_next: int = 100
 var qigong_points: int = 0
+var qigong_manuals := {}
+var qigong_allocations := {}
+var ascension_points: int = 0
+var level_award_history := {"covered_level": 1, "level_award_spans": []}
 var qigong: Dictionary = {
 	"changhong": 0, "hushen": 0, "yihua": 0,
 	"jian_xin": 0, "kuang_dao": 0, "po_jun": 0, "miao_shou": 0,
+	"anti_qigong": 0,
 }
+var practice: int = 0
+var trained_phases := {}
+var barrier: int = 0
+var barrier_remainder: int = 0
+var ascension_exp: int = 0
+var unclaimed_heavenly_stones := 0
+var ascension_invested := {}
+var ascension_buff := {}
+var skill_cooldowns := {}
+var learned_skills: Array[Dictionary] = []
+var _book_rank := 0
+var class_resource: Dictionary = {"type": "rage", "value": 0, "max": 100}
 var base_stats: Dictionary = {"max_hp": 133, "max_mp": 118, "max_sp": 100, "attack": 11, "defense": 11}
 var hp: int = 133
 var mp: int = 118
@@ -485,6 +544,7 @@ const EQUIPMENT_SLOTS := [
 	"cape", "aux_cape", "orb",
 ]
 
+var player_trade: Dictionary = {"next_id": 0, "journal": {}, "pending": {}, "receipts": {}}
 var silver: int = 2000
 var warehouse_silver: int = 0
 var martial_merit: int = 0
@@ -516,16 +576,13 @@ var equipment_jade: Dictionary = {}
 var equipment_evolution: Dictionary = {}
 var orb_slots: Array[String] = ["", "", "", "", "", ""]
 var tianchi_stacks: int = 0
+var tuling_slots: Array[Dictionary] = []
+var repurchase_history: Array[Dictionary] = []
+var pouch_items: Array[Dictionary] = []
 var inventory: Array[Dictionary] = []
 var warehouse_items: Array[Dictionary] = []
-var skill: Dictionary = {
-	"id": "teaching_sword_first",
-	"name": "清风剑法·一式",
-	"mp_cost": 12,
-	"cooldown": 2.5,
-	"damage_multiplier": 1.85,
-	"range": 3.2,
-}
+const SKILL_SLOTS := ["skill", "skill_2", "skill_3", "skill_4"]
+var skill: Dictionary = {}
 var skill_2: Dictionary = {}
 var skill_3: Dictionary = {}
 var skill_4: Dictionary = {}
@@ -582,12 +639,12 @@ static func create_new(character_identity: Dictionary) -> Dictionary:
 	var base: Dictionary = class_info.get("base", {})
 
 	var template_res := CHARACTER_CATALOG.resolve(class_id)
-	var weapon_id := "weapon_sword_wood"
-	if template_res.get("ok", false):
-		var tmpl: Dictionary = template_res["template"]
-		var starting_weapon: String = str(tmpl.get("starting_weapon_id", "weapon_sword_wood"))
-		if ITEM_CATALOG.has(starting_weapon):
-			weapon_id = starting_weapon
+	if not template_res.ok:
+		return template_res
+	var weapon_id: String = template_res.template.starting_weapon_id
+	var catalog := prepare_martial_items()
+	if not catalog.ok:
+		return catalog
 
 	var pc := PlayableCharacter.new()
 	pc.identity = valid_identity.duplicate(true)
@@ -627,8 +684,8 @@ static func create_new(character_identity: Dictionary) -> Dictionary:
 		{"item_id": "consumable_hp_small", "quantity": 5},
 		{"item_id": "consumable_mana_ginseng", "quantity": 5},
 	]
-	var skill_profile := _class_skill_profile(class_id, pc.class_name_cn)
-	pc.skill = skill_profile["skill_1"].duplicate(true)
+	pc.barrier = pc.max_barrier()
+	pc._refresh_skill_book()
 	pc.quest = _default_quest()
 	pc.bounty_quest = _default_bounty_quest()
 	pc.qianzhu_quest = _default_qianzhu_quest()
@@ -697,6 +754,21 @@ static func _default_quest() -> Dictionary:
 	}
 
 
+static var _manuals_registered := false
+
+
+static func prepare_martial_items() -> Dictionary:
+	var result := MARTIAL.prepare()
+	if result.ok and not _manuals_registered:
+		result = QIGONG.prepare()
+		if not result.ok:
+			return result
+		ITEM_CATALOG.merge(MARTIAL.manuals)
+		ITEM_CATALOG.merge(QIGONG.manuals)
+		_manuals_registered = true
+	return result
+
+
 static func from_profile_record(record: Variant) -> Dictionary:
 	if not record is Dictionary:
 		return {"ok": false, "error": "角色记录必须是对象。"}
@@ -715,18 +787,14 @@ static func from_profile_record(record: Variant) -> Dictionary:
 	pc.route = saved_route if saved_route in ["unselected", "lawful", "evil"] else "unselected"
 	pc.xp = maxi(0, int(state.get("xp", 0)))
 	pc.xp_to_next = maxi(100, int(state.get("xp_to_next", 100)))
-	pc.qigong_points = maxi(0, int(state.get("qigong_points", 0)))
+	var pool: Variant = state.get("qigong_points", 0)
+	if not pool is int or pool < 0 or pool > MAX_CUSTOM_INT:
+		return {"ok": false, "error": "气功点数无效。"}
+	pc.qigong_points = pool
 	var saved_qg: Variant = state.get("qigong", {})
 	if saved_qg is Dictionary:
-		pc.qigong = {
-			"changhong": maxi(0, int(saved_qg.get("changhong", 0))),
-			"hushen": maxi(0, int(saved_qg.get("hushen", 0))),
-			"yihua": maxi(0, int(saved_qg.get("yihua", 0))),
-			"jian_xin": maxi(0, int(saved_qg.get("jian_xin", 0))),
-			"kuang_dao": maxi(0, int(saved_qg.get("kuang_dao", 0))),
-			"po_jun": maxi(0, int(saved_qg.get("po_jun", 0))),
-			"miao_shou": maxi(0, int(saved_qg.get("miao_shou", 0))),
-		}
+		for def: Dictionary in qigong_definitions_for_class(pc.identity.class_id):
+			pc.qigong[def.id] = maxi(0, int(saved_qg.get(def.id, 0)))
 	var saved_base: Variant = state.get("base_stats", {})
 	if saved_base is Dictionary:
 		pc.base_stats = {
@@ -740,6 +808,11 @@ static func from_profile_record(record: Variant) -> Dictionary:
 	if saved_equip is Dictionary:
 		for slot: String in EQUIPMENT_SLOTS:
 			pc.equipment[slot] = str(saved_equip.get(slot, ""))
+	if not state.has("trained_phases") and pc.identity.class_id != "sword" and pc.equipment.weapon == "weapon_sword_wood":
+		var template := CHARACTER_CATALOG.resolve(pc.identity.class_id)
+		if not template.ok:
+			return template
+		pc.equipment.weapon = template.template.starting_weapon_id
 	var saved_sockets: Variant = state.get("equipment_sockets", {})
 	if saved_sockets is Dictionary:
 		for slot: String in EQUIPMENT_SLOTS:
@@ -771,9 +844,45 @@ static func from_profile_record(record: Variant) -> Dictionary:
 		for i: int in range(mini(6, saved_orbs.size())):
 			pc.orb_slots[i] = str(saved_orbs[i])
 	pc.tianchi_stacks = clampi(int(state.get("tianchi_stacks", 0)), 0, 4)
+	var saved_tuling: Variant = state.get("tuling_slots", [])
+	if saved_tuling is Array:
+		for ts: Variant in saved_tuling:
+			if ts is Dictionary and pc.tuling_slots.size() < 30:
+				pc.tuling_slots.append(ts.duplicate(true))
+	var saved_rep: Variant = state.get("repurchase_history", [])
+	if saved_rep is Array:
+		for rp: Variant in saved_rep:
+			if rp is Dictionary and pc.repurchase_history.size() < 20:
+				pc.repurchase_history.append(rp.duplicate(true))
+	var saved_pouch: Variant = state.get("pouch_items", [])
+	if saved_pouch is Array:
+		for pi: Variant in saved_pouch:
+			if pi is Dictionary and pc.pouch_items.size() < 20:
+				pc.pouch_items.append(pi.duplicate(true))
+	if state.has("player_trade"):
+		var trade: Variant = state["player_trade"]
+		if not trade is Dictionary or not trade.get("journal") is Dictionary or not trade.get("pending") is Dictionary or not trade.get("receipts") is Dictionary or not trade.get("next_id") is int or trade.next_id < 0:
+			return {"ok": false, "error": "交易存档结构无效。"}
+		pc.player_trade = trade.duplicate(true)
 	pc.silver = maxi(0, int(state.get("silver", 2000)))
 	pc.warehouse_silver = maxi(0, int(state.get("warehouse_silver", 0)))
 	pc.martial_merit = maxi(0, int(state.get("martial_merit", 0)))
+	var catalog := prepare_martial_items()
+	if not catalog.ok:
+		return catalog
+	var known: Variant = state.get("qigong_manuals", {})
+	var allocations: Variant = state.get("qigong_allocations", {})
+	if not known is Dictionary or not allocations is Dictionary:
+		return {"ok": false, "error": "气功学习记录无效。"}
+	for book: String in known:
+		if not QIGONG.manuals.has(book) or known[book] != "read":
+			return {"ok": false, "error": "气功秘籍来源无效。"}
+	for id: String in allocations:
+		var row: Dictionary = QIGONG.entries.get(id, {})
+		if not row.has("effect") or not allocations[id] is int or allocations[id] < 1 or allocations[id] > row.cap or (row.has("book") and not known.has(row.book)):
+			return {"ok": false, "error": "气功投入或资格无效。"}
+	pc.qigong_manuals = known.duplicate()
+	pc.qigong_allocations = allocations.duplicate()
 	pc.inventory = []
 	var saved_inv: Variant = state.get("inventory", [])
 	if saved_inv is Array:
@@ -796,18 +905,61 @@ static func from_profile_record(record: Variant) -> Dictionary:
 						"item_id": str(entry["item_id"]),
 						"quantity": qty,
 					})
-	var saved_skill: Variant = state.get("skill", {})
-	if saved_skill is Dictionary and not saved_skill.is_empty():
-		pc.skill = saved_skill.duplicate(true)
-	var saved_skill_2: Variant = state.get("skill_2", {})
-	if saved_skill_2 is Dictionary:
-		pc.skill_2 = saved_skill_2.duplicate(true)
-	var saved_skill_3: Variant = state.get("skill_3", {})
-	if saved_skill_3 is Dictionary:
-		pc.skill_3 = saved_skill_3.duplicate(true)
-	var saved_skill_4: Variant = state.get("skill_4", {})
-	if saved_skill_4 is Dictionary:
-		pc.skill_4 = saved_skill_4.duplicate(true)
+	if pc.rank >= 2 and pc.route == "unselected":
+		return {"ok": false, "error": "二转及以上角色缺少正邪路线。"}
+	var saved_slots := []
+	for key: String in SKILL_SLOTS:
+		var saved: Variant = state.get(key, {})
+		saved_slots.append(str(saved.get("id", "")) if saved is Dictionary else "")
+	if not state.has("level_award_history"):
+		pc._skip_level_awards(pc.level, "legacy_import_skip")
+	var history := AWARDS.append_experience_awards(state.get("level_award_history", pc.level_award_history), pc.level, pc.level, pc.rank, MARTIAL.level_awards)
+	var points: Variant = state.get("ascension_points", 0)
+	if not history.ok or not points is int or points < 0 or points > MAX_CUSTOM_INT:
+		return {"ok": false, "error": "升级发点记录或升天点无效。"}
+	pc.level_award_history = history.history_after
+	pc.ascension_points = points
+	var balance: Variant = state.get("practice", 0)
+	var phases: Variant = state.get("trained_phases", {})
+	if not balance is int or balance < 0 or balance > PRACTICE_LIMIT or not phases is Dictionary:
+		return {"ok": false, "error": "历练或武功记录无效。"}
+	pc.practice = balance
+	var invested: Variant = state.get("ascension_invested", {})
+	if not invested is Dictionary:
+		return {"ok": false, "error": "升天点投入记录无效。"}
+	for id: String in phases:
+		var definition := MARTIAL.definition_for(id)
+		if definition.is_empty() or not phases[id] is int or phases[id] < 1 or phases[id] > definition.stages.size():
+			return {"ok": false, "error": "武功阶段无效。"}
+		if definition.has("dependency") and not phases.has(definition.dependency):
+			return {"ok": false, "error": "缺少升天武功前置。"}
+		if definition.has("book") and phases[id] > 1:
+			var paid := 0
+			for i in phases[id]:
+				paid += definition.stages[i].points
+			pc.ascension_invested[id] = paid
+	if pc.ascension_invested != invested:
+		return {"ok": false, "error": "升天点投入与阶段不符。"}
+	pc.trained_phases = phases.duplicate()
+	var buff: Variant = state.get("ascension_buff", {})
+	if not buff is Dictionary:
+		return {"ok": false, "error": "升天状态无效。"}
+	if not buff.is_empty():
+		if not MARTIAL.ascended.has(buff.get("id")) or not buff.get("phase") is int or buff.phase < 1 or buff.phase > phases.get(buff.id, 0):
+			return {"ok": false, "error": "升天状态来源无效。"}
+		var stage: Dictionary = MARTIAL.ascended[buff.id].stages[buff.phase - 1]
+		if not buff.get("remaining") is int or buff.remaining <= 0 or buff.remaining > stage.get("duration_steps", 0):
+			return {"ok": false, "error": "升天状态时长无效。"}
+		pc.ascension_buff = buff.duplicate()
+	var cooldowns: Variant = state.get("ascension_cooldowns", {})
+	if not cooldowns is Dictionary:
+		return {"ok": false, "error": "升天冷却记录无效。"}
+	for key: String in cooldowns:
+		var limit: int = 14400 if key == "ascended_barrier_recovery" else (MARTIAL.ascended[key].action.cooldown_steps if MARTIAL.ascended.has(key) else 0)
+		if not cooldowns[key] is int or cooldowns[key] <= 0 or cooldowns[key] > limit:
+			return {"ok": false, "error": "升天冷却时间无效。"}
+		pc.skill_cooldowns[key] = cooldowns[key] / 60.0
+	pc._refresh_skill_book(saved_slots)
 	var saved_quest: Variant = state.get("quest", {})
 	if saved_quest is Dictionary and not saved_quest.is_empty():
 		pc.quest = saved_quest.duplicate(true)
@@ -876,7 +1028,16 @@ static func from_profile_record(record: Variant) -> Dictionary:
 		for a_id: Variant in saved_ach:
 			if not str(a_id) in pc.claimed_achievements:
 				pc.claimed_achievements.append(str(a_id))
-	pc.stored_enhance_level = clampi(int(state.get("stored_enhance_level", 0)), 0, 5)
+	pc.stored_enhance_level = clampi(int(state.get("stored_enhance_level", 0)), 0, ENHANCE_MAX_LEVEL)
+	var progress: Variant = state.get("ascension_exp", 0)
+	var pending: Variant = state.get("unclaimed_heavenly_stones", state.get("tianji_stones", 0))
+	if not progress is int or progress < 0 or progress >= PROGRESS_PER_STONE or not pending is int or pending < 0 or pending > PRACTICE_LIMIT:
+		return {"ok": false, "error": "升天历练或待领天机石数量无效。"}
+	pc.ascension_exp = progress
+	pc.unclaimed_heavenly_stones = pending
+	var saved_res: Variant = state.get("class_resource", {})
+	if saved_res is Dictionary and not saved_res.is_empty():
+		pc.class_resource = saved_res.duplicate(true)
 	var saved_cust: Variant = state.get("customization", {})
 	if saved_cust is Dictionary and not saved_cust.is_empty():
 		var exp_map: Dictionary = {}
@@ -893,6 +1054,13 @@ static func from_profile_record(record: Variant) -> Dictionary:
 			"latest_event_ref": saved_cust.get("latest_event_ref", null),
 		}
 	var eff := pc.effective_stats()
+	var capacity := pc.max_barrier()
+	var saved_barrier: Variant = state.get("barrier", capacity)
+	var remainder: Variant = state.get("barrier_remainder", 0)
+	if not saved_barrier is int or saved_barrier < 0 or not remainder is int or remainder < 0 or remainder >= 600000:
+		return {"ok": false, "error": "障力记录无效。"}
+	pc.barrier = mini(capacity, saved_barrier)
+	pc.barrier_remainder = remainder if pc.barrier < capacity else 0
 	pc.hp = clampi(int(state.get("hp", eff["max_hp"])), 1, eff["max_hp"])
 	pc.mp = clampi(int(state.get("mp", eff["max_mp"])), 0, eff["max_mp"])
 	pc.sp = clampi(int(state.get("sp", eff["max_sp"])), 0, eff["max_sp"])
@@ -911,11 +1079,16 @@ func to_profile_record() -> Dictionary:
 			"xp": xp,
 			"xp_to_next": xp_to_next,
 			"qigong_points": qigong_points,
+			"ascension_points": ascension_points,
+			"level_award_history": level_award_history.duplicate(true),
 			"qigong": qigong.duplicate(true),
+			"qigong_manuals": qigong_manuals.duplicate(),
+			"qigong_allocations": qigong_allocations.duplicate(),
 			"base_stats": base_stats.duplicate(true),
 			"hp": hp,
 			"mp": mp,
 			"sp": sp,
+			"player_trade": player_trade.duplicate(true),
 			"silver": silver,
 			"warehouse_silver": warehouse_silver,
 			"martial_merit": martial_merit,
@@ -928,6 +1101,9 @@ func to_profile_record() -> Dictionary:
 			"equipment_evolution": equipment_evolution.duplicate(true),
 			"orb_slots": orb_slots.duplicate(),
 			"tianchi_stacks": tianchi_stacks,
+			"tuling_slots": tuling_slots.duplicate(true),
+			"repurchase_history": repurchase_history.duplicate(true),
+			"pouch_items": pouch_items.duplicate(true),
 			"inventory": inventory.duplicate(true),
 			"warehouse_items": warehouse_items.duplicate(true),
 			"skill": skill.duplicate(true),
@@ -948,6 +1124,16 @@ func to_profile_record() -> Dictionary:
 			"best_hit_damage": best_hit_damage,
 			"claimed_achievements": claimed_achievements.duplicate(),
 			"stored_enhance_level": stored_enhance_level,
+			"practice": practice,
+			"trained_phases": trained_phases.duplicate(),
+			"barrier": barrier,
+			"barrier_remainder": barrier_remainder,
+			"ascension_exp": ascension_exp,
+			"unclaimed_heavenly_stones": unclaimed_heavenly_stones,
+			"ascension_invested": ascension_invested.duplicate(),
+			"ascension_buff": ascension_buff.duplicate(),
+			"ascension_cooldowns": _ascension_cooldown_steps(),
+			"class_resource": class_resource.duplicate(true),
 			"customization": customization.duplicate(true),
 		},
 	}
@@ -1017,16 +1203,28 @@ func calculated_stats() -> Dictionary:
 	var pet_active: bool = bool(spirit_pet.get("unlocked", false)) and bool(spirit_pet.get("active", false))
 	var pet_atk := 6 if pet_active else 0
 	var pet_hp := 30 if pet_active else 0
-	var max_hp := int(base_stats["max_hp"]) + (level - 1) * 18 + int(qigong.get("yihua", 0)) * 15 + int(qigong.get("kuang_dao", 0)) * 12 + equip_hp + body_enhance_hp + jade_hp + pet_hp
-	var max_mp := int(base_stats["max_mp"]) + (level - 1) * 12 + int(qigong.get("miao_shou", 0)) * 18
+	var max_hp := int(base_stats["max_hp"]) + (level - 1) * 18 + int(qigong.get("yihua", 0)) * 15 + _specialty_bonus("max_hp") + equip_hp + body_enhance_hp + jade_hp + pet_hp
+	var max_mp := int(base_stats["max_mp"]) + (level - 1) * 12 + _specialty_bonus("max_mp")
 	var max_sp := int(base_stats["max_sp"])
-	var attack := int(base_stats["attack"]) + (level - 1) * 3 + equip_atk + weapon_enhance_atk + elem_atk + awak_atk + jade_atk + evo_atk + tianchi_atk + int(qigong.get("changhong", 0)) * 2 + int(qigong.get("jian_xin", 0)) * 2 + int(qigong.get("po_jun", 0)) * 3 + pet_atk
-	var defense := int(base_stats["defense"]) + (level - 1) * 2 + equip_def + body_enhance_def + awak_def + jade_def + evo_def + tianchi_def + int(qigong.get("hushen", 0)) * 2 + int(qigong.get("kuang_dao", 0)) * 3
+	var attack := int(base_stats["attack"]) + (level - 1) * 3 + equip_atk + weapon_enhance_atk + elem_atk + awak_atk + jade_atk + evo_atk + tianchi_atk + int(qigong.get("changhong", 0)) * 2 + _specialty_bonus("attack") + _anti_qigong_points() * 4 + pet_atk
+	var defense := int(base_stats["defense"]) + (level - 1) * 2 + equip_def + body_enhance_def + awak_def + jade_def + evo_def + tianchi_def + int(qigong.get("hushen", 0)) * 2 + _specialty_bonus("defense") + _anti_qigong_points() * 3
+	var grades := active_qigong()
+	var jing: int = grades.get("paired_attack", 0)
+	var blood: int = grades.get("paired_gangqi", 0)
+	var joint: int = grades.get("defense_and_hp", 0)
+	max_hp += 5 * (grades.get("max_hp", 0) + joint)
+	max_mp += 5 * grades.get("max_mana", 0)
+	defense += grades.get("defense", 0) + joint
+	attack += 5 * jing * (100 - blood) / 100 + grades.get("mei_range_and_base_attack", 0)
+	var upper: int = attack + QIGONG.spreads.get(equipment.weapon, 0) + grades.get("attack_max", 0)
 	return {
 		"max_hp": max_hp,
 		"max_mp": max_mp,
 		"max_sp": max_sp,
 		"attack": attack,
+		"attack_low": mini(upper, attack + grades.get("attack_min", 0)),
+		"attack_high": upper,
+		"gangqi": 5 * blood * (100 - jing) / 100 + 3 * grades.get("music_gangqi_extra", 0),
 		"defense": defense,
 	}
 
@@ -1037,50 +1235,85 @@ func effective_stats() -> Dictionary:
 	for key: String in ["max_hp", "max_mp", "max_sp", "attack", "defense"]:
 		if exp_map.has(key) and exp_map[key] != null:
 			calc[key] = maxi(0, int(exp_map[key]))
+			if key == "attack":
+				calc.attack_low = calc.attack
+				calc.attack_high = calc.attack
 	return calc
 
 
+func _skip_level_awards(target: int, kind: String) -> void:
+	if target <= level_award_history.covered_level:
+		return
+	level_award_history.level_award_spans.append({
+		"first_level": level_award_history.covered_level + 1, "last_level": target,
+		"kind": kind, "award_rule_version": AWARDS.AWARD_RULE_VERSION,
+		"qigong_points_awarded": 0, "ascension_points_awarded": 0,
+	})
+	level_award_history.covered_level = target
+
+
 func grant_xp(amount: int) -> Dictionary:
-	if amount <= 0:
-		return {"leveled_up": false, "levels_gained": 0}
-	xp += amount
-	var levels_gained := 0
-	while xp >= xp_to_next:
-		xp -= xp_to_next
-		level += 1
-		levels_gained += 1
-		qigong_points += 1
-		xp_to_next = level * 100
-	if levels_gained > 0:
-		var eff := effective_stats()
-		hp = eff["max_hp"]
-		mp = eff["max_mp"]
-		sp = eff["max_sp"]
-	return {"leveled_up": levels_gained > 0, "levels_gained": levels_gained}
+	var result := {"leveled_up": false, "levels_gained": 0, "qigong_points": 0, "ascension_points": 0, "credited": 0}
+	if amount <= 0 or level >= AWARDS.MAX_LEVEL:
+		return result
+	var remaining := xp + amount
+	var reached := level
+	var threshold := xp_to_next
+	while reached < AWARDS.MAX_LEVEL and remaining >= threshold:
+		remaining -= threshold
+		reached += 1
+		threshold = reached * 100
+	if reached == level:
+		xp = remaining
+		result.credited = amount
+		return result
+	var calculation := AWARDS.append_experience_awards(level_award_history, level, reached, rank, MARTIAL.level_awards)
+	if not calculation.ok:
+		push_error(calculation.error)
+		return result
+	result.leveled_up = true
+	result.levels_gained = reached - level
+	result.qigong_points = mini(calculation.awards.qigong_points, MAX_CUSTOM_INT - qigong_points)
+	result.ascension_points = mini(calculation.awards.ascension_points, MAX_CUSTOM_INT - ascension_points)
+	result.credited = amount - remaining if reached == AWARDS.MAX_LEVEL else amount
+	level_award_history = calculation.history_after
+	qigong_points += result.qigong_points
+	ascension_points += result.ascension_points
+	level = reached
+	xp = 0 if level == AWARDS.MAX_LEVEL else remaining
+	xp_to_next = threshold
+	_refresh_skill_book(_equipped_skill_ids())
+	var eff := effective_stats()
+	hp = eff.max_hp
+	mp = eff.max_mp
+	sp = eff.max_sp
+	return result
 
 
 static func qigong_definitions_for_class(class_id: String) -> Array[Dictionary]:
 	var defs: Array[Dictionary] = []
 	for base_qg: Dictionary in QIGONG_DEFINITIONS:
 		defs.append(base_qg)
-	var archetype := "sword"
-	if class_id in ["blade", "han_feiguan", "fighter"]:
-		archetype = "blade"
-	elif class_id in ["spear", "lu_fenglang", "archer", "mei_liuzhen"]:
-		archetype = "spear"
-	elif class_id in ["physician", "dongling_shennv", "musician"]:
-		archetype = "physician"
-	if CLASS_QIGONG_MAP.has(archetype):
-		defs.append(CLASS_QIGONG_MAP[archetype])
+	defs.append(CLASS_QIGONG_MAP[class_id])
+	defs.append(ASCENSION_QIGONG_DEF)
 	return defs
 
 
+func _specialty_bonus(stat: String) -> int:
+	var specialty: Dictionary = CLASS_QIGONG_MAP[identity.class_id]
+	return int(specialty.bonuses.get(stat, 0)) * int(qigong.get(specialty.id, 0))
+
+
+func _anti_qigong_points() -> int:
+	return int(qigong.get("anti_qigong", 0)) if rank >= FIRST_ASCENSION_RANK else 0
+
+
 func qigong_crit_bonus() -> float:
-	return float(int(qigong.get("jian_xin", 0))) * 0.03 + float(int(qigong.get("po_jun", 0))) * 0.01
+	return _specialty_bonus("crit") / 100.0
 
 
 func qigong_heal_bonus() -> int:
-	return int(qigong.get("miao_shou", 0)) * 5
+	return _specialty_bonus("heal")
 
 
 func allocate_qigong(qigong_id: String) -> Dictionary:
@@ -1089,12 +1322,14 @@ func allocate_qigong(qigong_id: String) -> Dictionary:
 		if qg["id"] == qigong_id:
 			allowed = true
 			break
-	if not allowed or not qigong.has(qigong_id):
+	if not allowed:
 		return {"ok": false, "error": "未知或非本职业气功：%s" % qigong_id}
+	if qigong_id == "anti_qigong" and rank < FIRST_ASCENSION_RANK:
+		return {"ok": false, "error": "破天反气功需六转（升天一式）后才可加点。"}
 	if qigong_points <= 0:
 		return {"ok": false, "error": "可用气功点数不足。"}
 	qigong_points -= 1
-	qigong[qigong_id] = int(qigong[qigong_id]) + 1
+	qigong[qigong_id] = int(qigong.get(qigong_id, 0)) + 1
 	var eff := effective_stats()
 	hp = mini(hp, eff["max_hp"])
 	mp = mini(mp, eff["max_mp"])
@@ -1104,16 +1339,8 @@ func allocate_qigong(qigong_id: String) -> Dictionary:
 func add_item(item_id: String, quantity: int = 1) -> Dictionary:
 	if quantity <= 0 or not ITEM_CATALOG.has(item_id):
 		return {"ok": false, "error": "无效物品：%s" % item_id}
-	var item_def: Dictionary = ITEM_CATALOG[item_id]
-	if item_def.get("category") != "equipment":
-		for entry: Dictionary in inventory:
-			if entry["item_id"] == item_id:
-				entry["quantity"] = int(entry["quantity"]) + quantity
-				return {"ok": true}
-		inventory.append({"item_id": item_id, "quantity": quantity})
-		return {"ok": true}
-	for _i: int in range(quantity):
-		inventory.append({"item_id": item_id, "quantity": 1})
+	if not _add_to_list(inventory, item_id, quantity):
+		return {"ok": false, "error": "材料背包空间或负重不足。"}
 	return {"ok": true}
 
 
@@ -1155,6 +1382,11 @@ func use_consumable(item_id: String) -> Dictionary:
 	var eff := effective_stats()
 	var heal_hp := int(item_def.get("heal_hp", 0))
 	var heal_mp := int(item_def.get("heal_mp", 0))
+	var grades := active_qigong()
+	if item_id == "consumable_hp_small":
+		heal_hp = heal_hp * (100 + grades.get("hp_potion_gain", 0)) / 100
+	elif item_id == "consumable_mana_ginseng":
+		heal_mp = heal_mp * (100 + grades.get("mana_potion_gain", 0)) / 100
 	if heal_hp > 0 and hp >= eff["max_hp"] and heal_mp == 0:
 		return {"ok": false, "error": "生命值已满。"}
 	if heal_mp > 0 and mp >= eff["max_mp"] and heal_hp == 0:
@@ -1173,6 +1405,8 @@ func equip_from_inventory(inventory_index: int) -> Dictionary:
 	var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
 	if item_def.get("category") != "equipment":
 		return {"ok": false, "error": "该物品不是装备。"}
+	if item_def.get("class_id", identity.class_id) != identity.class_id:
+		return {"ok": false, "error": "该装备不适合当前职业。"}
 	var slot: String = str(item_def.get("slot", ""))
 	if slot.is_empty():
 		return {"ok": false, "error": "装备槽位无效。"}
@@ -1216,6 +1450,9 @@ func sell_item(inventory_index: int) -> Dictionary:
 	else:
 		inventory.remove_at(inventory_index)
 	silver += sell_price
+	repurchase_history.push_front({"item_id": item_id, "price": sell_price})
+	if repurchase_history.size() > 20:
+		repurchase_history.resize(20)
 	return {"ok": true, "item_name": item_def["name"], "earned": sell_price}
 
 
@@ -1224,6 +1461,8 @@ func discard_item(inventory_index: int) -> Dictionary:
 		return {"ok": false, "error": "背包索引无效。"}
 	var entry: Dictionary = inventory[inventory_index]
 	var item_id: String = entry["item_id"]
+	if item_id in [STONE, RESET_TOKEN, GINSENG]:
+		return {"ok": false, "error": ITEM_CATALOG[item_id].name + "不可丢弃。"}
 	var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
 	if int(entry["quantity"]) > 1:
 		entry["quantity"] = int(entry["quantity"]) - 1
@@ -1484,11 +1723,12 @@ func deposit_item(inventory_index: int) -> Dictionary:
 	var entry: Dictionary = inventory[inventory_index]
 	var item_id: String = entry["item_id"]
 	var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
+	if not _add_to_list(warehouse_items, item_id, 1):
+		return {"ok": false, "error": "仓库空间不足。"}
 	if int(entry["quantity"]) > 1:
 		entry["quantity"] = int(entry["quantity"]) - 1
 	else:
 		inventory.remove_at(inventory_index)
-	_add_to_list(warehouse_items, item_id, 1)
 	return {"ok": true, "item_name": str(item_def.get("name", item_id))}
 
 
@@ -1498,25 +1738,45 @@ func withdraw_item(warehouse_index: int) -> Dictionary:
 	var entry: Dictionary = warehouse_items[warehouse_index]
 	var item_id: String = entry["item_id"]
 	var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
+	var added := add_item(item_id, 1)
+	if not added.ok:
+		return added
 	if int(entry["quantity"]) > 1:
 		entry["quantity"] = int(entry["quantity"]) - 1
 	else:
 		warehouse_items.remove_at(warehouse_index)
-	add_item(item_id, 1)
 	return {"ok": true, "item_name": str(item_def.get("name", item_id))}
 
 
-func _add_to_list(list: Array[Dictionary], item_id: String, quantity: int) -> void:
-	var item_def: Dictionary = ITEM_CATALOG.get(item_id, {})
-	if item_def.get("category") != "equipment":
+func _add_to_list(list: Array[Dictionary], item_id: String, quantity: int) -> bool:
+	var item: Dictionary = ITEM_CATALOG[item_id]
+	var limit: int = item.get("stack", 1 if item.category == "equipment" else MAX_CUSTOM_INT)
+	if item.has("stack"):
+		var warehouse := is_same(list, warehouse_items)
+		var free_slots := 100 if warehouse else 60
+		var capacity := 0
+		var grams := 0
 		for entry: Dictionary in list:
-			if entry["item_id"] == item_id:
-				entry["quantity"] = int(entry["quantity"]) + quantity
-				return
-	for _i: int in range(quantity):
-		list.append({"item_id": item_id, "quantity": 1 if item_def.get("category") == "equipment" else quantity})
-		if item_def.get("category") != "equipment":
-			return
+			var existing: Dictionary = ITEM_CATALOG[entry.item_id]
+			if warehouse or existing.category in ["material", "manual", "consumable"]:
+				free_slots -= 1
+			if entry.item_id == item_id:
+				capacity += limit - entry.quantity
+			grams += entry.quantity * existing.get("grams", 0)
+		if quantity > capacity + maxi(0, free_slots) * limit or (not warehouse and grams + quantity * item.grams > 100000):
+			return false
+	for entry: Dictionary in list:
+		if entry.item_id == item_id and entry.quantity < limit:
+			var added := mini(quantity, limit - entry.quantity)
+			entry.quantity += added
+			quantity -= added
+			if quantity == 0:
+				return true
+	while quantity > 0:
+		var added := mini(quantity, limit)
+		list.append({"item_id": item_id, "quantity": added})
+		quantity -= added
+	return true
 
 
 func advance_rank() -> Dictionary:
@@ -1529,8 +1789,7 @@ func advance_rank() -> Dictionary:
 	base_stats["max_hp"] = int(base_stats["max_hp"]) + 15
 	base_stats["attack"] = int(base_stats["attack"]) + 4
 	base_stats["defense"] = int(base_stats["defense"]) + 3
-	var profile := _class_skill_profile(str(identity.get("class_id", "sword")), class_name_cn)
-	skill_2 = profile["skill_2"].duplicate(true)
+	_refresh_skill_book(_equipped_skill_ids())
 	var eff := effective_stats()
 	hp = eff["max_hp"]
 	mp = eff["max_mp"]
@@ -1597,17 +1856,15 @@ func advance_rank_2(chosen_route: String) -> Dictionary:
 	rank = 2
 	route = chosen_route
 	qigong_points += 2
-	var profile := _class_skill_profile(str(identity.get("class_id", "sword")), class_name_cn)
+	_refresh_skill_book(_equipped_skill_ids())
 	if chosen_route == "lawful":
 		base_stats["max_hp"] = int(base_stats["max_hp"]) + 30
 		base_stats["attack"] = int(base_stats["attack"]) + 6
 		base_stats["defense"] = int(base_stats["defense"]) + 6
-		skill_3 = profile["skill_3_lawful"].duplicate(true)
 	else:
 		base_stats["max_hp"] = int(base_stats["max_hp"]) + 20
 		base_stats["attack"] = int(base_stats["attack"]) + 10
 		base_stats["defense"] = int(base_stats["defense"]) + 3
-		skill_3 = profile["skill_3_evil"].duplicate(true)
 	var eff := effective_stats()
 	hp = eff["max_hp"]
 	mp = eff["max_mp"]
@@ -1627,15 +1884,11 @@ func advance_rank_3() -> Dictionary:
 	base_stats["attack"] = int(base_stats["attack"]) + 12
 	base_stats["defense"] = int(base_stats["defense"]) + 10
 	add_item("cape_xuanming", 1)
-	var profile := _class_skill_profile(str(identity.get("class_id", "sword")), class_name_cn)
-	if route == "lawful":
-		skill_4 = profile["skill_4_lawful"].duplicate(true)
-	else:
-		skill_4 = profile["skill_4_evil"].duplicate(true)
+	_refresh_skill_book(_equipped_skill_ids())
 	var eff := effective_stats()
 	hp = eff["max_hp"]
 	mp = eff["max_mp"]
-	return {"ok": true, "skill_name": skill_4["name"], "reward_cape": "玄冥披风"}
+	return {"ok": true, "skill_name": learned_skills[rank].name, "reward_cape": "玄冥披风"}
 
 
 func merit_title() -> String:
@@ -1656,7 +1909,7 @@ func grant_merit(amount: int) -> int:
 
 func advance_rank_4() -> Dictionary:
 	if rank >= 4:
-		return {"ok": false, "error": "已完成四转升天晋级。"}
+		return {"ok": false, "error": "已完成四转晋级。"}
 	if rank < 3:
 		return {"ok": false, "error": "需先完成三转晋级。"}
 	if level < 5 or martial_merit < 100:
@@ -1666,21 +1919,38 @@ func advance_rank_4() -> Dictionary:
 	base_stats["max_hp"] = int(base_stats["max_hp"]) + 80
 	base_stats["attack"] = int(base_stats["attack"]) + 18
 	base_stats["defense"] = int(base_stats["defense"]) + 15
-	var asc := _class_ascension_profile(str(identity.get("class_id", "sword")), route)
-	skill_4 = {
-		"id": "ascended_%s_%s" % [route, asc["id_tag"]],
-		"name": "%s·升天" % asc["base_name"],
-		"mp_cost": 45,
-		"cooldown": 7.5,
-		"damage_multiplier": 5.5 if route == "lawful" else 6.2,
-		"range": float(asc["range"]),
-		"aoe_radius": float(asc["aoe_radius"]),
-		"heal_hp": int(asc["heal_base"]),
-	}
+	_refresh_skill_book(_equipped_skill_ids(true))
 	var eff := effective_stats()
 	hp = eff["max_hp"]
 	mp = eff["max_mp"]
-	return {"ok": true, "skill_name": skill_4["name"], "title": merit_title()}
+	return {"ok": true, "skill_name": learned_skills[rank].name, "title": merit_title()}
+
+
+static func ascension_stage(job_rank: int) -> int:
+	return maxi(0, job_rank - FIRST_ASCENSION_RANK + 1)
+
+
+static func rank_label(job_rank: int) -> String:
+	var stage := ascension_stage(job_rank)
+	return ["四转", "五转"][job_rank - 4] if stage == 0 else "升天%s式" % "一二三四五六七"[stage - 1]
+
+
+func _rank_skill(job_rank: int) -> Dictionary:
+	var profile := _class_ascension_profile(identity.class_id, route)
+	if profile.id_tag != identity.class_id:
+		profile.base_name = "%s·%s" % [CLASS_QIGONG_MAP[identity.class_id].name, profile.base_name]
+	var step := job_rank - 4
+	var prefix := "ascended" if job_rank >= FIRST_ASCENSION_RANK else "advanced"
+	return {
+		"id": "%s_%s_%s_r%d" % [prefix, route, identity.class_id, job_rank],
+		"name": "%s·%s" % [profile.base_name, rank_label(job_rank)],
+		"mp_cost": 45 + step * 2,
+		"cooldown": 7.5 - step * 0.25,
+		"damage_multiplier": 5.5 + step * 0.45 + (0.7 if route == "evil" else 0.0),
+		"range": float(profile.range) + (0.2 if step > 0 else 0.0),
+		"aoe_radius": float(profile.aoe_radius) + (0.2 if step > 0 else 0.0),
+		"heal_hp": profile.heal_base + step * 20 if profile.heal_base > 0 else 0,
+	}
 
 
 func next_higher_rank_req() -> Dictionary:
@@ -1691,7 +1961,7 @@ func next_higher_rank_req() -> Dictionary:
 		"next_rank": next_r,
 		"req_level": next_r + 1,
 		"req_merit": (next_r - 3) * 100,
-		"ascension_stage": next_r - 4,
+		"ascension_stage": ascension_stage(next_r),
 	}
 
 
@@ -1711,25 +1981,11 @@ func advance_higher_rank() -> Dictionary:
 	base_stats["max_hp"] = int(base_stats["max_hp"]) + 60
 	base_stats["attack"] = int(base_stats["attack"]) + 14
 	base_stats["defense"] = int(base_stats["defense"]) + 10
-	var stage: int = req["ascension_stage"]
-	var mult := 5.5 + float(stage) * 0.45 + (0.7 if route == "evil" else 0.0)
-	var stage_cn: String = str(["二", "三", "四", "五", "六", "七", "八", "九"][mini(stage - 1, 7)])
-	var asc := _class_ascension_profile(str(identity.get("class_id", "sword")), route)
-	var heal_amt := (int(asc["heal_base"]) + stage * 20) if int(asc["heal_base"]) > 0 else 0
-	skill_4 = {
-		"id": "ascended_%s_%s_r%d" % [route, asc["id_tag"], next_r],
-		"name": "%s·升天%s式" % [asc["base_name"], stage_cn],
-		"mp_cost": 45 + stage * 2,
-		"cooldown": maxf(5.5, 7.5 - float(stage) * 0.25),
-		"damage_multiplier": mult,
-		"range": float(asc["range"]) + 0.2,
-		"aoe_radius": float(asc["aoe_radius"]) + 0.2,
-		"heal_hp": heal_amt,
-	}
+	_refresh_skill_book(_equipped_skill_ids(true))
 	var eff := effective_stats()
 	hp = eff["max_hp"]
 	mp = eff["max_mp"]
-	return {"ok": true, "rank": rank, "skill_name": skill_4["name"]}
+	return {"ok": true, "rank": rank, "skill_name": learned_skills[rank].name}
 
 
 func promote_weapon_true() -> Dictionary:
@@ -1769,7 +2025,7 @@ func apply_sealed_enhance() -> Dictionary:
 	if str(equipment.get("weapon", "")).is_empty():
 		return {"ok": false, "error": "请先穿戴目标武器。"}
 	var applied := stored_enhance_level
-	equipment_enhance["weapon"] = clampi(maxi(int(equipment_enhance.get("weapon", 0)), applied), 0, 5)
+	equipment_enhance["weapon"] = maxi(int(equipment_enhance.get("weapon", 0)), applied)
 	stored_enhance_level = 0
 	return {"ok": true, "enhance_lv": equipment_enhance["weapon"]}
 
@@ -1937,7 +2193,7 @@ func claim_achievement(ach_id: String) -> Dictionary:
 	return {"ok": true, "reward": msg}
 
 
-static func _class_skill_profile(class_id: String, fallback_cn: String) -> Dictionary:
+static func _class_skill_profile(class_id: String) -> Dictionary:
 	var presets := {
 		"sword": {
 			"s1": ["teaching_sword_first", "清风剑法·一式", 12, 2.5, 1.85, 3.2, 0.0, 0, 0.05],
@@ -1984,7 +2240,7 @@ static func _class_skill_profile(class_id: String, fallback_cn: String) -> Dicti
 		"mei_liuzhen": ["spear", "玄武破魔·一式", "玄武啸月·二式", 1.95],
 		"zhen_fengbai": ["sword", "太极霹雳·一式", "八卦震岳·二式", 1.95],
 	}
-	var base_key: String = class_id if presets.has(class_id) else str(alias_map.get(class_id, ["sword"])[0])
+	var base_key: String = class_id if presets.has(class_id) else alias_map[class_id][0]
 	var raw: Dictionary = presets[base_key].duplicate(true)
 	if alias_map.has(class_id):
 		var ov: Array = alias_map[class_id]
@@ -2002,9 +2258,9 @@ static func _class_skill_profile(class_id: String, fallback_cn: String) -> Dicti
 		elif class_id == "assassin":
 			raw["s1"][3] = 2.0
 			raw["s2"][3] = 4.2
-	elif not presets.has(class_id):
-		raw["s1"][0] = "teaching_%s_first" % class_id
-		raw["s1"][1] = "%s初式" % fallback_cn
+		for key: String in ["s3l", "s3e", "s4l", "s4e"]:
+			raw[key][0] = str(raw[key][0]).trim_suffix(base_key) + class_id
+			raw[key][1] = "%s·%s" % [CLASS_QIGONG_MAP[class_id].name, raw[key][1]]
 	return {
 		"skill_1": _build_skill_dict(raw["s1"]),
 		"skill_2": _build_skill_dict(raw["s2"]),
@@ -2109,20 +2365,31 @@ func apply_customization_draft(draft: Dictionary) -> Dictionary:
 	var next_route := route
 	if draft.has("route"):
 		var rt := str(draft["route"])
-		if not rt in ["", "zheng", "xie"]:
+		if rt == "zheng":
+			rt = "lawful"
+		elif rt == "xie":
+			rt = "evil"
+		elif rt == "":
+			rt = "unselected"
+		if not rt in ["unselected", "lawful", "evil"]:
 			return {"ok": false, "error": "正邪路线无效：%s" % rt}
 		next_route = rt
 	if next_rank < 2:
-		next_route = ""
+		next_route = "unselected"
+	elif next_route == "unselected":
+		return {"ok": false, "error": "二转及以上角色必须选择正邪路线。"}
 
 	var int_checks := {
 		"xp": draft.get("xp", xp),
 		"silver": draft.get("silver", silver),
 		"warehouse_silver": draft.get("warehouse_silver", warehouse_silver),
 		"martial_merit": draft.get("martial_merit", martial_merit),
+		"practice": draft.get("practice", practice),
 		"qigong_points": draft.get("qigong_points", qigong_points),
 	}
 	for k: String in int_checks:
+		if k == "practice" and (not (int_checks[k] is int or int_checks[k] is float) or int(int_checks[k]) != int_checks[k]):
+			return {"ok": false, "error": "历练必须为整数。"}
 		var v := int(int_checks[k])
 		if v < 0 or v > MAX_CUSTOM_INT:
 			return {"ok": false, "error": "%s 必须为 0～%d 的整数。" % [k, MAX_CUSTOM_INT]}
@@ -2153,6 +2420,10 @@ func apply_customization_draft(draft: Dictionary) -> Dictionary:
 			return {"ok": false, "error": "未知物品 ID：%s" % grant_item_id}
 		if grant_item_qty > 999:
 			return {"ok": false, "error": "单次发放数量不能超过 999。"}
+		var added := add_item(grant_item_id, grant_item_qty)
+		if not added.ok:
+			return added
+		changed = true
 
 	# Commit validated changes
 	var old_class: String = str(identity.get("class_id", "sword"))
@@ -2169,18 +2440,16 @@ func apply_customization_draft(draft: Dictionary) -> Dictionary:
 				base_stats["max_mp"] = int(base.get("max_mana", base_stats["max_mp"]))
 				base_stats["attack"] = int(base.get("attack", base_stats["attack"]))
 				base_stats["defense"] = int(base.get("defense", base_stats["defense"]))
-		var new_skills := _class_skill_profile(str(identity["class_id"]), class_name_cn)
-		skill = new_skills["skill_1"].duplicate(true)
-		if next_rank >= 1:
-			skill_2 = new_skills["skill_2"].duplicate(true)
-		qigong = {
-			"changhong": 0, "hushen": 0, "yihua": 0,
-			"jian_xin": 0, "kuang_dao": 0, "po_jun": 0, "miao_shou": 0,
-		}
+		qigong.clear()
+		if equipment.weapon == CHARACTER_CATALOG.resolve(old_class).template.starting_weapon_id:
+			equipment.weapon = CHARACTER_CATALOG.resolve(identity.class_id).template.starting_weapon_id
 
+	var refresh_skills: bool = identity.class_id != old_class or next_rank != rank or next_route != route or next_level != level
+	var previous_slots := _equipped_skill_ids(next_rank > rank) if refresh_skills else []
 	if next_level != level:
+		_skip_level_awards(next_level, "configuration_skip")
 		level = next_level
-		xp_to_next = 100 + (level - 1) * 65
+		xp_to_next = level * 100
 		changed = true
 	if next_rank != rank:
 		rank = next_rank
@@ -2188,7 +2457,9 @@ func apply_customization_draft(draft: Dictionary) -> Dictionary:
 	if next_route != route:
 		route = next_route
 		changed = true
-	for k: String in ["xp", "silver", "warehouse_silver", "martial_merit", "qigong_points"]:
+	if refresh_skills:
+		_refresh_skill_book(previous_slots)
+	for k: String in ["xp", "silver", "warehouse_silver", "martial_merit", "practice", "qigong_points"]:
 		var nv := int(int_checks[k])
 		if int(get(k)) != nv:
 			set(k, nv)
@@ -2218,10 +2489,9 @@ func apply_customization_draft(draft: Dictionary) -> Dictionary:
 	else:
 		sp = clampi(sp, 0, int(eff["max_sp"]))
 
-	if not grant_item_id.is_empty() and grant_item_qty > 0:
-		add_item(grant_item_id, grant_item_qty)
-		changed = true
-
+	if identity.class_id != old_class:
+		barrier = max_barrier()
+		barrier_remainder = 0
 	if changed:
 		customization["revision"] = int(customization.get("revision", 0)) + 1
 	return {"ok": true, "changed": changed, "revision": int(customization["revision"])}
@@ -2252,6 +2522,7 @@ func export_customization_preset() -> Dictionary:
 		"silver": silver,
 		"warehouse_silver": warehouse_silver,
 		"martial_merit": martial_merit,
+		"practice": practice,
 		"qigong_points": qigong_points,
 		"explicit": customization.get("explicit", {}).duplicate(true),
 	}
@@ -2260,7 +2531,7 @@ func export_customization_preset() -> Dictionary:
 func import_customization_preset(preset: Dictionary) -> Dictionary:
 	if int(preset.get("format_version", 0)) != 1:
 		return {"ok": false, "error": "配置方案 format_version 必须为 1。"}
-	var allowed := ["format_version", "class_id", "body_type", "level", "rank", "route", "xp", "silver", "warehouse_silver", "martial_merit", "qigong_points", "explicit"]
+	var allowed := ["format_version", "class_id", "body_type", "level", "rank", "route", "xp", "silver", "warehouse_silver", "martial_merit", "practice", "qigong_points", "explicit"]
 	for k: Variant in preset:
 		if not str(k) in allowed:
 			return {"ok": false, "error": "配置方案包含未知或禁止字段：%s" % str(k)}
@@ -2385,3 +2656,498 @@ func decompose_orb(orb_index: int) -> Dictionary:
 	orb_slots[orb_index] = ""
 	add_item("material_enhance_stone", stones)
 	return {"ok": true, "orb_id": orb_id, "returned_stones": stones}
+
+
+func meets_qigong_gate(row: Dictionary) -> bool:
+	return row.owner == identity.class_id and level >= row.level and rank >= row.rank and not row.has("task")
+
+
+func active_qigong() -> Dictionary:
+	var grades := {}
+	for id: String in qigong_allocations:
+		var row: Dictionary = QIGONG.entries[id]
+		if meets_qigong_gate(row):
+			grades[row.effect] = mini(qigong_allocations[id], row.effective_cap)
+	return grades
+
+
+func martial_with_qigong(skill_data: Dictionary) -> Dictionary:
+	if qigong_allocations.is_empty():
+		return skill_data
+	var sk := skill_data.duplicate()
+	var grades := active_qigong()
+	sk.mp_cost = (sk.mp_cost * (100 - grades.get("martial_mana_reduction", 0)) + 99) / 100
+	if sk.get("heal_hp", 0) > 0:
+		sk.heal_hp = sk.heal_hp * (10000 + 150 * grades.get("healing_martial_gain", 0)) / 10000
+	if not sk.has("damage_multiplier"):
+		return sk
+	sk.range += (grades.get("bow_effective_range", 0) + grades.get("mei_range_and_base_attack", 0)) / 10.0
+	if sk.has("power"):
+		var bp: int = 60 * grades.get("sword_monster_skill_power", 0) + 100 * grades.get("music_skill_power", 0) + 250 * grades.get("mei_skill_power", 0)
+		if sk.targets > 1:
+			bp += 100 * grades.get("group_attack_skill_power", 0)
+		sk.power = (sk.power + 2 * grades.get("flat_attack_skill_power", 0)) * (10000 + bp) / 10000
+		sk.spear_bonus = grades.get("spear_secondary_multiplier", 0)
+		sk.mei_critical = grades.get("mei_martial_critical", 0)
+		sk.critical_grade = grades.get("martial_lethal_critical", 0) + sk.mei_critical
+	return sk
+
+
+func qigong_reset_quote() -> Dictionary:
+	var entries := {}
+	var refund := 0
+	for def: Dictionary in qigong_definitions_for_class(identity.class_id):
+		if def.id != "anti_qigong" and qigong.get(def.id, 0) > 0:
+			entries[def.id] = {"name": def.name, "grade": qigong[def.id]}
+			refund += qigong[def.id]
+	for id: String in qigong_allocations:
+		entries[id] = {"name": QIGONG.entries[id].name, "grade": qigong_allocations[id]}
+		refund += qigong_allocations[id]
+	if refund == 0:
+		return {"ok": false, "error": "未投入气功点，无需洗点。"}
+	if refund > MAX_CUSTOM_INT - qigong_points:
+		return {"ok": false, "error": "返还后气功点超过上限。"}
+	var preview := _without_qigong_stats()
+	return {"ok": true, "entries": entries, "refund": refund, "points": qigong_points,
+		"ginseng": get_item_quantity(GINSENG), "before": effective_stats(), "after": preview}
+
+
+func _without_qigong_stats() -> Dictionary:
+	var previous := qigong
+	var allocations := qigong_allocations
+	qigong = {"anti_qigong": previous.get("anti_qigong", 0)}
+	qigong_allocations = {}
+	var stats := effective_stats()
+	qigong = previous
+	qigong_allocations = allocations
+	return stats
+
+
+func train_qigong(action: String, id: String, persist: Callable, quote: Dictionary = {}) -> Dictionary:
+	if hp <= 0 or not player_trade.pending.is_empty():
+		return {"ok": false, "error": "需存活且未参与交易。"}
+	var row: Dictionary = QIGONG.entries.get(id, {})
+	var bag := inventory.duplicate(true)
+	var points := qigong_points
+	var money := silver
+	var previous := qigong.duplicate()
+	var allocated := qigong_allocations.duplicate()
+	var known := qigong_manuals.duplicate()
+	var life := hp
+	var mana := mp
+	var shield := barrier
+	var message := ""
+	match action:
+		"book", "ginseng":
+			var item := GINSENG
+			var price := GINSENG_PRICE
+			if action == "book":
+				if not row.has("book") or not meets_qigong_gate(row) or level < row.buy_level:
+					return {"ok": false, "error": "未满足本职业气功秘籍购书条件。"}
+				item = row.book
+				price = row.price
+			if silver < price:
+				return {"ok": false, "error": "随身银两不足。"}
+			var added := add_item(item)
+			if not added.ok:
+				return added
+			silver -= price
+			message = "已购买" + ITEM_CATALOG[item].name
+		"read":
+			if not row.has("book") or not meets_qigong_gate(row) or qigong_manuals.has(row.book):
+				return {"ok": false, "error": "气功秘籍已研读或不满足学习条件。"}
+			if not remove_item(row.book):
+				return {"ok": false, "error": "请将对应秘籍放入背包。"}
+			qigong_manuals[row.book] = "read"
+			message = "已研读" + row.title
+		"allocate":
+			if not row.has("effect") or not meets_qigong_gate(row) or (row.has("book") and not qigong_manuals.has(row.book)):
+				return {"ok": false, "error": "当前气功尚未开放或缺少学习资格。"}
+			var grade: int = qigong_allocations.get(id, 0)
+			if qigong_points < 1 or grade >= row.cap:
+				return {"ok": false, "error": "气功点不足或已达上限。"}
+			qigong_points -= 1
+			qigong_allocations[id] = grade + 1
+			message = "%s 已提升至 %d 级。" % [row.name, grade + 1]
+		"reset":
+			if not quote.get("ok", false) or quote != qigong_reset_quote():
+				return {"ok": false, "error": "气功或背包已变化，请重新预览。"}
+			if not remove_item(GINSENG):
+				return {"ok": false, "error": "背包缺少长白山参。"}
+			for key: String in qigong:
+				if key != "anti_qigong":
+					qigong[key] = 0
+			qigong_allocations.clear()
+			qigong_points += quote.refund
+			hp = mini(hp, quote.after.max_hp)
+			mp = mini(mp, quote.after.max_mp)
+			barrier = mini(barrier, max_barrier())
+			message = "已返还 %d 点气功，保留秘籍资格。" % quote.refund
+		_:
+			return {"ok": false, "error": "未知气功操作。"}
+	if not persist.call().ok:
+		inventory = bag
+		silver = money
+		qigong_points = points
+		qigong = previous
+		qigong_allocations = allocated
+		qigong_manuals = known
+		hp = life
+		mp = mana
+		barrier = shield
+		return {"ok": false, "error": "保存失败，气功操作已撤销。"}
+	return {"ok": true, "message": message}
+
+
+func grant_practice(amount: int) -> Dictionary:
+	if amount < 0 or amount > PRACTICE_LIMIT:
+		return {"ok": false, "error": "历练奖励越界。"}
+	var actual := mini(amount, PRACTICE_LIMIT - practice)
+	practice += actual
+	return {"ok": true, "credited": actual, "overflow": amount - actual}
+
+
+func max_barrier() -> int:
+	return 2 * int(effective_stats().max_mp) if identity.class_id == "mei_liuzhen" else 0
+
+
+func tick_barrier() -> void:
+	var capacity := max_barrier()
+	if barrier >= capacity:
+		barrier = capacity
+		barrier_remainder = 0
+		return
+	barrier_remainder += capacity * 100
+	barrier = mini(capacity, barrier + barrier_remainder / 600000)
+	barrier_remainder = 0 if barrier == capacity else barrier_remainder % 600000
+
+
+func absorb_damage(damage: int) -> int:
+	if identity.class_id != "mei_liuzhen":
+		return damage
+	var absorbed := mini(barrier, ceili(damage * 0.05))
+	barrier -= absorbed
+	return damage - absorbed
+
+
+func meets_training_gate(definition: Dictionary, phase: int) -> bool:
+	return definition.owner == identity.class_id and definition.row.route in ["any", route] and rank >= definition.row.rank and level >= definition.stages[phase - 1].level and (not definition.has("dependency") or trained_phases.has(definition.dependency))
+
+
+func train_martial(id: String, phase: int, persist: Callable) -> Dictionary:
+	var definition := MARTIAL.definition_for(id)
+	var old_phase: int = trained_phases.get(id, 0)
+	if definition.is_empty() or phase != old_phase + 1 or phase > definition.stages.size():
+		return {"ok": false, "error": "武功或阶段已变更，请重新选择。"}
+	if hp <= 0 or not player_trade.pending.is_empty() or not meets_training_gate(definition, phase):
+		return {"ok": false, "error": "当前角色不满足学习条件。"}
+	var stage: Dictionary = definition.stages[phase - 1]
+	var points: int = stage.get("points", 0)
+	if ascension_points < points:
+		return {"ok": false, "error": "需要 %d 升天点。" % points}
+	if practice < stage.practice or silver < stage.silver:
+		return {"ok": false, "error": "需要 %d 历练和 %d 两银子。" % [stage.practice, stage.silver]}
+	var consume_book := definition.has("book") and phase == 1
+	var bag_before := inventory.duplicate(true) if consume_book else []
+	if consume_book and not remove_item(definition.book):
+		return {"ok": false, "error": "背包中缺少" + definition.row.manual}
+	var slots := _equipped_skill_ids()
+	if points > 0:
+		ascension_points -= points
+		ascension_invested[id] = ascension_invested.get(id, 0) + points
+	practice -= stage.practice
+	silver -= stage.silver
+	trained_phases[id] = phase
+	_refresh_skill_book(slots)
+	var saved: Dictionary = persist.call()
+	if not saved.ok:
+		if consume_book:
+			inventory.assign(bag_before)
+		if points > 0:
+			ascension_points += points
+			ascension_invested[id] -= points
+			if ascension_invested[id] == 0:
+				ascension_invested.erase(id)
+		practice += stage.practice
+		silver += stage.silver
+		if old_phase == 0:
+			trained_phases.erase(id)
+		else:
+			trained_phases[id] = old_phase
+		_refresh_skill_book(slots)
+		return {"ok": false, "error": "学习未保存，未扣费。" + str(saved.get("error", ""))}
+	return {"ok": true, "name": definition.row.name, "phase": phase}
+
+
+func _equipped_skill_ids(promoting: bool = false) -> Array:
+	var ids := []
+	for key: String in SKILL_SLOTS:
+		ids.append(get(key).get("id", ""))
+	# Only the default highest-rank V binding follows a promotion.
+	if promoting and not skill_4.is_empty() and not skill_4.has("phase") and skill_4.required_rank == _book_rank:
+		ids[3] = ""
+	return ids
+
+
+func _refresh_skill_book(preferred: Array = []) -> void:
+	if not ascension_buff.is_empty():
+		active_ascension_effect()
+	var profile := _class_skill_profile(identity.class_id)
+	learned_skills = [profile.skill_1]
+	if rank >= 1:
+		learned_skills.append(profile.skill_2)
+	if rank >= 2:
+		learned_skills.append(profile["skill_3_" + route])
+	if rank >= 3:
+		learned_skills.append(profile["skill_4_" + route])
+	for job_rank in range(4, rank + 1):
+		learned_skills.append(_rank_skill(job_rank))
+	for i in learned_skills.size():
+		learned_skills[i].required_rank = i
+	for i in SKILL_SLOTS.size():
+		var index := rank if i == 3 else i
+		set(SKILL_SLOTS[i], learned_skills[index] if i <= rank else {})
+	_book_rank = rank
+	for row: Dictionary in MARTIAL.by_class[identity.class_id]:
+		if row.get("initial", false) and not trained_phases.has(row.id):
+			trained_phases[row.id] = 1
+		if not trained_phases.has(row.id):
+			continue
+		var definition := MARTIAL.definition_for(row.id)
+		var phase: int = trained_phases[row.id]
+		if meets_training_gate(definition, phase):
+			learned_skills.append(MARTIAL.skill(definition, phase))
+	var used := {}
+	for i in mini(preferred.size(), rank + 1):
+		var id: String = preferred[i]
+		if not id.is_empty() and not used.has(id):
+			assign_skill_slot(i + 1, id)
+			used[id] = true
+
+
+func assign_skill_slot(slot_idx: int, skill_id: String) -> Dictionary:
+	if slot_idx < 1 or slot_idx > mini(rank + 1, SKILL_SLOTS.size()):
+		return {"ok": false, "error": "快捷武功槽位未解锁。"}
+	for sk: Dictionary in learned_skills:
+		if sk.id != skill_id:
+			continue
+		var key: String = SKILL_SLOTS[slot_idx - 1]
+		var old_slot := _equipped_skill_ids().find(skill_id)
+		if old_slot >= 0:
+			set(SKILL_SLOTS[old_slot], get(key))
+		set(key, sk)
+		return {"ok": true, "slot": slot_idx, "skill_id": skill_id}
+	return {"ok": false, "error": "当前职业、派别或转数无法使用该武功。"}
+
+
+static func eligible_for_ascension(job_rank: int, player_level: int, monster_level: int) -> bool:
+	return job_rank >= FIRST_ASCENSION_RANK and monster_level >= player_level - 10
+
+
+func grant_ascension_progress(amount: int) -> Dictionary:
+	var total := ascension_exp + amount
+	var earned := total / PROGRESS_PER_STONE
+	var credited := mini(earned, PRACTICE_LIMIT - unclaimed_heavenly_stones)
+	unclaimed_heavenly_stones += credited
+	ascension_exp = total % PROGRESS_PER_STONE
+	return {"credited": credited, "overflow": earned - credited}
+
+
+func _ascension_cooldown_steps() -> Dictionary:
+	var result := {}
+	for key: String in skill_cooldowns:
+		if key == "ascended_barrier_recovery" or MARTIAL.ascended.has(key):
+			result[key] = maxi(1, roundi(skill_cooldowns[key] * 60))
+	return result
+
+
+func active_ascension_effect() -> Dictionary:
+	if ascension_buff.is_empty():
+		return {}
+	var definition: Dictionary = MARTIAL.ascended[ascension_buff.id]
+	if hp <= 0 or ITEM_CATALOG.get(equipment.weapon, {}).get("class_id") != identity.class_id or not meets_training_gate(definition, ascension_buff.phase):
+		ascension_buff = {}
+		return {}
+	return definition.stages[ascension_buff.phase - 1]
+
+
+func ascension_reset_quote() -> Dictionary:
+	var entries := {}
+	var refund := 0
+	for id: String in trained_phases:
+		if MARTIAL.ascended.has(id):
+			var paid: int = ascension_invested.get(id, 0)
+			entries[id] = {"phase": trained_phases[id], "paid": paid}
+			refund += paid
+	if refund == 0:
+		return {"ok": false, "error": "尚未投入升天点，无需初始化。"}
+	if get_item_quantity(RESET_TOKEN) == 0:
+		return {"ok": false, "error": "请先向南林月宫姮娥购买升天武功初始化符。"}
+	var after := inventory.duplicate(true)
+	for i in range(after.size() - 1, -1, -1):
+		if after[i].item_id == RESET_TOKEN:
+			after[i].quantity -= 1
+			if after[i].quantity == 0:
+				after.remove_at(i)
+			break
+	if not _add_to_list(after, STONE, refund):
+		return {"ok": false, "error": "材料背包空间或负重不足，无法返还 %d 颗天机石。" % refund}
+	return {"ok": true, "entries": entries, "refund": refund, "inventory": after, "slots": after.size() - inventory.size()}
+
+
+func reset_ascension(quote: Dictionary, persist: Callable) -> Dictionary:
+	if rank < FIRST_ASCENSION_RANK or hp <= 0 or not player_trade.pending.is_empty():
+		return {"ok": false, "error": "需已完成升天一式、存活且未参与交易。"}
+	var current := ascension_reset_quote()
+	if not current.ok:
+		return current
+	if current != quote:
+		return {"ok": false, "error": "武功或背包已变化，请重新预览。"}
+	var before := inventory
+	var invested := ascension_invested
+	var buff := ascension_buff
+	var slots := _equipped_skill_ids()
+	inventory = current.inventory
+	for id: String in current.entries:
+		trained_phases[id] = 1
+	ascension_invested = {}
+	ascension_buff = {}
+	_refresh_skill_book(slots)
+	if not persist.call().ok:
+		inventory = before
+		ascension_invested = invested
+		ascension_buff = buff
+		for id: String in current.entries:
+			trained_phases[id] = current.entries[id].phase
+		_refresh_skill_book(slots)
+		return {"ok": false, "error": "存档失败，初始化已撤销。"}
+	return {"ok": true, "message": "升天武功已回到一阶，返还 %d 颗天机石。" % current.refund}
+
+
+func exchange_ascension(action: String, quantity: int, id: String, persist: Callable) -> Dictionary:
+	if rank < FIRST_ASCENSION_RANK or hp <= 0 or not player_trade.pending.is_empty():
+		return {"ok": false, "error": "需已完成升天一式、存活且未参与交易。"}
+	if quantity < 1 or quantity > 9999:
+		return {"ok": false, "error": "数量须在 1～9999 之间。"}
+	var before := inventory.duplicate(true)
+	var old_points := ascension_points
+	var old_pending := unclaimed_heavenly_stones
+	var old_silver := silver
+	var message := ""
+	match action:
+		"buy_token":
+			var cost := quantity * RESET_PRICE
+			if silver < cost:
+				return {"ok": false, "error": "随身银两不足。"}
+			var added := add_item(RESET_TOKEN, quantity)
+			if not added.ok:
+				return added
+			silver -= cost
+			message = "已购入 %d 张升天武功初始化符。" % quantity
+		"claim":
+			if quantity > unclaimed_heavenly_stones:
+				return {"ok": false, "error": "待领天机石不足。"}
+			var added := add_item(STONE, quantity)
+			if not added.ok:
+				return added
+			unclaimed_heavenly_stones -= quantity
+			message = "已领取 %d 颗天机石。" % quantity
+		"convert":
+			if ascension_points > PRACTICE_LIMIT - quantity or not remove_item(STONE, quantity):
+				return {"ok": false, "error": "背包中天机石不足或升天点超过上限。"}
+			ascension_points += quantity
+			message = "获得 %d 升天点。" % quantity
+		"buy":
+			var definition: Dictionary = MARTIAL.ascended.get(id, {})
+			if definition.is_empty() or quantity != 1 or not meets_training_gate(definition, 1):
+				return {"ok": false, "error": "当前角色不满足购书条件。"}
+			if silver < definition.row.price:
+				return {"ok": false, "error": "随身银两不足。"}
+			var added := add_item(definition.book)
+			if not added.ok:
+				return added
+			silver -= definition.row.price
+			message = "已购入%s，请在武学录中研读。" % definition.row.manual
+		_:
+			return {"ok": false, "error": "未知升天操作。"}
+	var saved: Dictionary = persist.call()
+	if not saved.ok:
+		inventory = before
+		silver = old_silver
+		ascension_points = old_points
+		unclaimed_heavenly_stones = old_pending
+		return {"ok": false, "error": "存档失败，本次操作已撤销。"}
+	return {"ok": true, "message": message}
+
+
+func add_class_resource(amount: int) -> int:
+	var mx := int(class_resource.get("max", 100))
+	var nv := clampi(int(class_resource.get("value", 0)) + amount, 0, mx)
+	class_resource["value"] = nv
+	return nv
+
+
+func trigger_desperation_skill() -> Dictionary:
+	var mx := int(class_resource.get("max", 100))
+	var cur := int(class_resource.get("value", 0))
+	if cur < mx:
+		return {"ok": false, "error": "职业资源未满（%d/%d），无法施放绝命技。" % [cur, mx]}
+	class_resource["value"] = 0
+	return {"ok": true, "damage_multiplier": 4.2, "name": "绝命必杀"}
+
+
+func repurchase_item(rep_index: int) -> Dictionary:
+	if rep_index < 0 or rep_index >= repurchase_history.size():
+		return {"ok": false, "error": "复购索引无效。"}
+	var entry: Dictionary = repurchase_history[rep_index]
+	var iid: String = str(entry.get("item_id", ""))
+	var price: int = int(entry.get("price", 0))
+	if not ITEM_CATALOG.has(iid):
+		return {"ok": false, "error": "物品不存在。"}
+	if silver < price:
+		return {"ok": false, "error": "银两不足（需要 %d 两）。" % price}
+	silver -= price
+	repurchase_history.remove_at(rep_index)
+	add_item(iid, 1)
+	return {"ok": true, "item_id": iid, "price": price}
+
+
+func save_tuling_slot(map_id: String, map_name: String, pos: Array, yaw: float = 0.0) -> Dictionary:
+	if tuling_slots.size() >= 30:
+		return {"ok": false, "error": "土灵符记录已满（上限 30 格）。"}
+	tuling_slots.append({
+		"map_id": map_id,
+		"map_name": map_name,
+		"position": pos.duplicate(),
+		"yaw": yaw,
+	})
+	return {"ok": true, "count": tuling_slots.size()}
+
+
+func remove_tuling_slot(slot_index: int) -> Dictionary:
+	if slot_index < 0 or slot_index >= tuling_slots.size():
+		return {"ok": false, "error": "土灵符索引无效。"}
+	tuling_slots.remove_at(slot_index)
+	return {"ok": true, "count": tuling_slots.size()}
+
+
+func move_to_pouch(inventory_index: int) -> Dictionary:
+	if inventory_index < 0 or inventory_index >= inventory.size():
+		return {"ok": false, "error": "背包索引无效。"}
+	if pouch_items.size() >= 20:
+		return {"ok": false, "error": "独立行囊已满（20/20）。"}
+	var entry: Dictionary = inventory[inventory_index]
+	pouch_items.append({"item_id": str(entry["item_id"]), "quantity": int(entry["quantity"])})
+	inventory.remove_at(inventory_index)
+	return {"ok": true, "pouch_count": pouch_items.size()}
+
+
+func move_from_pouch(pouch_index: int) -> Dictionary:
+	if pouch_index < 0 or pouch_index >= pouch_items.size():
+		return {"ok": false, "error": "行囊索引无效。"}
+	var entry: Dictionary = pouch_items[pouch_index]
+	var added := add_item(str(entry["item_id"]), int(entry["quantity"]))
+	if not added.ok:
+		return added
+	pouch_items.remove_at(pouch_index)
+	return {"ok": true, "pouch_count": pouch_items.size()}
