@@ -113,6 +113,33 @@ func _run() -> void:
 		"Creating a new profile failed or modified legacy bytes."
 	):
 		return
+
+	var migrate_btn := menu.find_child("MigrateLegacyButton", true, false) as Button
+	if not _require(migrate_btn != null and migrate_btn.visible and not migrate_btn.disabled, "MigrateLegacyButton missing or disabled."):
+		return
+	migrate_btn.pressed.emit()
+	await process_frame
+	catalog = repository.list_profiles()
+	if not _require(
+		catalog["all_valid"] and catalog["profiles"].size() == 3 and FileAccess.get_sha256(path) == digest,
+		"Migrating legacy profile failed or modified legacy bytes."
+	):
+		return
+	var migrated: Dictionary = {}
+	for p: Dictionary in catalog["profiles"]:
+		if p["profile_name"].contains("新档"):
+			migrated = p
+			break
+	if not _require(
+		not migrated.is_empty()
+			and not migrated["read_only"]
+			and migrated["selection"]["playable"]
+			and migrated["selection"]["character"]["identity"]["name"] == "青竹"
+			and migrated["selection"]["character"]["identity"]["class_id"] == "archer"
+			and int(migrated["selection"]["character"]["playable_state"]["level"]) >= 2,
+		"Migrated character state mismatch."
+	):
+		return
 	print("Legacy profile preview and write protection passed.")
 	quit(0)
 

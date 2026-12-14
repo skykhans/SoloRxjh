@@ -1539,6 +1539,60 @@ func _is_profile_id(profile_id: String) -> bool:
 	return true
 
 
+func import_legacy_profile(legacy_profile_id: String, new_profile_name: String) -> Dictionary:
+	if not _is_profile_id(legacy_profile_id):
+		return _failure("旧版档案ID无效。")
+	var catalog: Dictionary = list_profiles()
+	if not catalog.get("ok", false):
+		return catalog
+	var legacy_profile: Dictionary = {}
+	for p: Dictionary in catalog.get("profiles", []):
+		if p["profile_id"] == legacy_profile_id:
+			legacy_profile = p
+			break
+	if legacy_profile.is_empty():
+		return _failure("未找到目标旧版档案。")
+	if not legacy_profile.get("read_only", false):
+		return _failure("该档案已是可游玩档案，无需迁移。")
+	var legacy_char: Dictionary = legacy_profile.get("selection", {}).get("character", {})
+	if legacy_char.is_empty():
+		return _failure("旧版档案缺少角色数据。")
+	var legacy_id: Dictionary = legacy_char.get("identity", {})
+	var char_name: String = str(legacy_id.get("name", "侠士"))
+	var char_class: String = str(legacy_id.get("class_id", "sword"))
+	var body_type: String = str(legacy_id.get("appearance", {}).get("body_type", "male"))
+	var events_count: int = (legacy_char.get("local_journey", {}).get("events", []) as Array).size()
+
+	var created_profile := create_profile(new_profile_name, legacy_profile["data"]["settings"])
+	if not created_profile.get("ok", false):
+		return created_profile
+	var new_profile: Dictionary = created_profile["profile"]
+	var new_pid: String = new_profile["profile_id"]
+
+	var created_char := create_playable_character(
+		new_pid,
+		int(new_profile["revision"]),
+		char_name,
+		char_class,
+		body_type
+	)
+	if not created_char.get("ok", false):
+		return created_char
+	if events_count > 0:
+		var parsed := PLAYABLE_CHARACTER.from_profile_record(created_char["character"])
+		if parsed.get("ok", false):
+			var pc: PlayableCharacter = parsed["character"]
+			pc.grant_xp(mini(events_count * 15, 300))
+			var saved := save_playable_character(
+				new_pid,
+				int(created_char["profile"]["revision"]),
+				pc.to_profile_record()
+			)
+			if saved.get("ok", false):
+				return {"ok": true, "profile": saved["profile"], "character": pc.to_profile_record()}
+	return {"ok": true, "profile": created_char["profile"], "character": created_char["character"]}
+
+
 func _failure(error: String) -> Dictionary:
 	return {
 		"ok": false,

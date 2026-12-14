@@ -245,7 +245,7 @@ func _run() -> void:
 	root.size = Vector2i(1280, 720)
 	await process_frame
 	var modal_panel := ui.get("_panel") as PanelContainer
-	for panel_id: String in ["character", "inventory", "skills", "quests", "map", "shop", "blacksmith", "warehouse"]:
+	for panel_id: String in ["character", "inventory", "skills", "quests", "map", "shop", "blacksmith", "warehouse", "sect"]:
 		ui.open_panel(panel_id, pc)
 		await process_frame
 		if not _require(
@@ -310,6 +310,75 @@ func _run() -> void:
 	):
 		return
 
+	# 6e. Travel north from Qianzhu Ridge to Boss Sanctum, defeat Xuanming Boss, and equip Xuanming Sword
+	player.global_position = Vector3(0.0, 0.0, -32.0)
+	world.call("_perform_interact")
+	await process_frame
+	if not _require(world.get("_current_map_id") == "boss_sanctum", "Portal travel to Boss Sanctum failed."):
+		return
+	var boss_monsters: Array = world.get("_monsters")
+	if not _require(boss_monsters.size() == 1 and boss_monsters[0]["is_boss"], "Xuanming boss missing in Boss Sanctum."):
+		return
+	var boss_body: CharacterBody3D = boss_monsters[0]["body"]
+	player.global_position = boss_body.global_position + Vector3(0.0, 0.0, 2.0)
+	while boss_monsters[0]["hp"] > 0:
+		world.set("_attack_cd", 0.0)
+		world.call("_perform_normal_attack")
+	player.global_position = boss_body.global_position + Vector3(0.0, 0.0, 0.4)
+	world.call("_perform_interact")
+	if not _require(pc.get_item_quantity("weapon_sword_xuanming") >= 1, "Xuanming Boss did not drop weapon_sword_xuanming."):
+		return
+	var xm_idx := -1
+	for i: int in range(pc.inventory.size()):
+		if pc.inventory[i]["item_id"] == "weapon_sword_xuanming":
+			xm_idx = i
+			break
+	world.call("_on_equip_item", xm_idx)
+	if not _require(pc.equipment["weapon"] == "weapon_sword_xuanming", "Failed to equip Xuanming Sword."):
+		return
+
+	# 6f. Advance to rank 3, equip rewarded Xuanming Cape, and verify skill_4
+	world.call("_on_advance_rank_3")
+	if not _require(
+		pc.rank == 3 and pc.skill_4.get("id") == "adv03_lawful_sword" and pc.get_item_quantity("cape_xuanming") >= 1,
+		"Rank 3 advancement failed (lv=%d, kills=%d)." % [pc.level, pc.total_kills]
+	):
+		return
+	var cape_idx := -1
+	for i: int in range(pc.inventory.size()):
+		if pc.inventory[i]["item_id"] == "cape_xuanming":
+			cape_idx = i
+			break
+	world.call("_on_equip_item", cape_idx)
+	if not _require(pc.equipment["cape"] == "cape_xuanming", "Failed to equip Xuanming Cape."):
+		return
+
+	# 6g. Join sect, accept daily practice, redeem sect reward, and check 1280x720 sect panel
+	world.call("_on_sect_join", "琉璃剑宗")
+	if not _require(pc.sect["joined"] and pc.sect["name"] == "琉璃剑宗" and pc.sect["contribution"] == 50, "Joining sect failed."):
+		return
+	world.call("_on_daily_practice_accept")
+	if not _require(pc.daily_practice["state"] == "in_progress", "Daily practice accept failed."):
+		return
+	world.call("_on_sect_redeem", "material_enhance_stone")
+	if not _require(pc.sect["contribution"] == 10, "Sect reward redeem failed."):
+		return
+	ui.open_panel("sect", pc)
+	await process_frame
+	if not _require(modal_panel.visible and root.get_visible_rect().encloses(modal_panel.get_global_rect()), "Sect panel overflowed 1280x720."):
+		return
+	ui.close_panel()
+
+	# 6h. Verify martial merit from Boss, advance to rank 4 (ascended), and check merit title
+	if not _require(pc.martial_merit >= 120 and pc.merit_title() == "江湖新秀", "Martial merit or title mismatch."):
+		return
+	world.call("_on_advance_rank_4")
+	if not _require(
+		pc.rank == 4 and pc.skill_4.get("id") == "ascended_lawful_sword",
+		"Rank 4 ascended advancement failed (lv=%d, merit=%d)." % [pc.level, pc.martial_merit]
+	):
+		return
+
 	# 7. Save, exit to archive menu, and reload from disk in a fresh repository
 	var save_res: Dictionary = world.call("_save_progress", true)
 	if not _require(save_res.get("ok", false), "Saving playable progress failed: %s" % save_res):
@@ -334,17 +403,21 @@ func _run() -> void:
 		not reloaded_profile["read_only"]
 			and reloaded_ps["level"] == saved_level
 			and reloaded_ps["silver"] == saved_silver
-			and reloaded_ps["equipment"]["weapon"] == "weapon_sword_iron"
+			and reloaded_ps["equipment"]["weapon"] == "weapon_sword_xuanming"
 			and reloaded_ps["equipment"]["necklace"] == "necklace_jade"
+			and reloaded_ps["equipment"]["cape"] == "cape_xuanming"
 			and reloaded_ps["equipment_sockets"]["weapon"] == ["stone_diamond"]
 			and reloaded_ps["equipment_enhance"]["weapon"] == 1
-			and reloaded_ps["rank"] == 1
 			and reloaded_ps["warehouse_silver"] == 50
 			and reloaded_ps["warehouse_items"].size() == 1
-			and reloaded_ps["location"]["map_id"] == "qianzhu_ridge"
-			and reloaded_ps["rank"] == 2
+			and reloaded_ps["location"]["map_id"] == "boss_sanctum"
+			and reloaded_ps["rank"] == 4
+			and reloaded_ps["martial_merit"] >= 120
 			and reloaded_ps["route"] == "lawful"
 			and reloaded_ps["skill_3"]["id"] == "adv02_lawful_sword"
+			and reloaded_ps["skill_4"]["id"] == "ascended_lawful_sword"
+			and reloaded_ps["sect"]["name"] == "琉璃剑宗"
+			and reloaded_ps["sect"]["contribution"] == 10
 			and reloaded_ps["qianzhu_quest"]["status"] == "rewarded"
 			and reloaded_ps["quest"]["status"] == "rewarded"
 			and reloaded_ps["qigong"]["changhong"] == 1,
@@ -362,8 +435,8 @@ func _run() -> void:
 	if not _require(
 		reloaded_world != null
 			and reloaded_world.name == "XuanboWorld"
-			and reloaded_world.get("_current_map_id") == "qianzhu_ridge",
-		"Failed to re-enter Qianzhu Ridge from saved profile."
+			and reloaded_world.get("_current_map_id") == "boss_sanctum",
+		"Failed to re-enter Boss Sanctum from saved profile."
 	):
 		return
 	if not _require(reloaded_world.get("_player_visual").scene_file_path == "res://assets/models/characters/blossom.glb",
@@ -376,9 +449,15 @@ func _run() -> void:
 	var latest_profile: Dictionary = fresh_repo.list_profiles()["profiles"][0]
 	var c1_id: String = latest_profile["data"]["selected_character_id"]
 	var second_res: Dictionary = fresh_repo.create_playable_character(
-		latest_profile["profile_id"], int(latest_profile["revision"]), "青云剑", "sword", "male"
+		latest_profile["profile_id"], int(latest_profile["revision"]), "青云弓", "archer", "female"
 	)
-	if not _require(second_res.get("ok", false) and second_res["profile"]["character_count"] == 2, "Failed to create second character."):
+	if not _require(second_res.get("ok", false) and second_res["profile"]["character_count"] == 2, "Failed to create second archer character."):
+		return
+	var archer_ps: Dictionary = second_res["character"]["playable_state"]
+	if not _require(
+		archer_ps["skill"]["name"] == "落日箭·一式" and is_equal_approx(float(archer_ps["skill"]["range"]), 6.0),
+		"Archer class-specific skill name or range mismatch."
+	):
 		return
 	var c2_id: String = second_res["character"]["identity"]["character_id"]
 	menu.call("_on_create_character_pressed", latest_profile["profile_id"], int(second_res["profile"]["revision"]))

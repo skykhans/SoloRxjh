@@ -25,6 +25,7 @@ var _repository: RefCounted
 var _profile_list: VBoxContainer
 var _name_input: LineEdit
 var _create_button: Button
+var _migrate_button: Button
 var _status: Label
 var _capacity_label: Label
 var _model_pivot: Node3D
@@ -192,6 +193,11 @@ func _build_layout() -> void:
 	quit_button.name = "QuitButton"
 	quit_button.pressed.connect(_on_quit_pressed)
 	actions.add_child(quit_button)
+	_migrate_button = _make_button("迁移旧档", false)
+	_migrate_button.name = "MigrateLegacyButton"
+	_migrate_button.visible = false
+	_migrate_button.pressed.connect(_on_migrate_legacy_pressed)
+	actions.add_child(_migrate_button)
 	for button: Button in actions.get_children():
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
@@ -559,6 +565,31 @@ func _on_quit_confirmed() -> void:
 	quit_requested.emit()
 
 
+func _on_migrate_legacy_pressed() -> void:
+	var catalog: Dictionary = _repository.list_profiles()
+	if not catalog.get("ok", false):
+		return
+	var legacy: Dictionary = {}
+	for p: Dictionary in catalog.get("profiles", []):
+		if p.get("valid", false) and p.get("read_only", false):
+			legacy = p
+			break
+	if legacy.is_empty():
+		_status.text = "没有可迁移的旧版档案。"
+		_status.add_theme_color_override("font_color", COLOR_ERROR)
+		return
+	var base_name: String = str(legacy.get("profile_name", "旧版")).substr(0, 12)
+	var target_name := "%s·新档" % base_name
+	var res: Dictionary = _repository.import_legacy_profile(legacy["profile_id"], target_name)
+	_refresh_profiles(true)
+	if not res.get("ok", false):
+		_status.text = res.get("error", "旧档迁移失败")
+		_status.add_theme_color_override("font_color", COLOR_ERROR)
+		return
+	_status.text = "已无损迁移旧档至：%s（原旧档保持只读未改动）" % res["profile"]["profile_name"]
+	_status.add_theme_color_override("font_color", COLOR_ACCENT)
+
+
 func _add_settings_option(
 	content: VBoxContainer,
 	label_text: String,
@@ -775,6 +806,14 @@ func _refresh_profiles(preserve_status: bool = false) -> void:
 		_profile_list.add_child(_make_profile_row(profile))
 
 	_create_button.disabled = not catalog.get("can_create", false)
+	if _migrate_button != null:
+		var has_legacy := false
+		for p: Dictionary in profiles:
+			if p.get("valid", false) and p.get("read_only", false):
+				has_legacy = true
+				break
+		_migrate_button.visible = has_legacy
+		_migrate_button.disabled = not catalog.get("can_create", false)
 	if not preserve_status:
 		if not catalog.get("all_valid", false):
 			_status.text = "有档案无法验证，新建已停用。"

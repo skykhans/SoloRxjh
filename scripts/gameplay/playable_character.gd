@@ -144,6 +144,50 @@ const ITEM_CATALOG := {
 		"sell_price": 75,
 		"description": "铁匠铺宝石合成材料，可为防具/项链镶嵌 +4 防御",
 	},
+	"weapon_sword_xuanming": {
+		"name": "玄冥神剑",
+		"category": "equipment",
+		"slot": "weapon",
+		"attack_bonus": 28,
+		"defense_bonus": 0,
+		"hp_bonus": 0,
+		"buy_price": 0,
+		"sell_price": 600,
+		"description": "秘境首领掉落神兵，攻击 +28",
+	},
+	"armor_xuanming_robe": {
+		"name": "玄冥战袍",
+		"category": "equipment",
+		"slot": "body",
+		"attack_bonus": 0,
+		"defense_bonus": 22,
+		"hp_bonus": 80,
+		"buy_price": 0,
+		"sell_price": 550,
+		"description": "秘境首领掉落宝甲，防御 +22，生命上限 +80",
+	},
+	"cape_qingfeng": {
+		"name": "清风披风",
+		"category": "equipment",
+		"slot": "cape",
+		"attack_bonus": 0,
+		"defense_bonus": 8,
+		"hp_bonus": 60,
+		"buy_price": 480,
+		"sell_price": 190,
+		"description": "轻灵江湖披风，防御 +8，生命上限 +60",
+	},
+	"cape_xuanming": {
+		"name": "玄冥披风",
+		"category": "equipment",
+		"slot": "cape",
+		"attack_bonus": 10,
+		"defense_bonus": 14,
+		"hp_bonus": 120,
+		"buy_price": 0,
+		"sell_price": 650,
+		"description": "三转尊享披风，攻击 +10，防御 +14，生命上限 +120",
+	},
 }
 
 const QIGONG_DEFINITIONS := [
@@ -165,10 +209,11 @@ var base_stats: Dictionary = {"max_hp": 133, "max_mp": 118, "max_sp": 100, "atta
 var hp: int = 133
 var mp: int = 118
 var sp: int = 100
-const EQUIPMENT_SLOTS := ["weapon", "body", "inner_armor", "boots", "necklace", "ring"]
+const EQUIPMENT_SLOTS := ["weapon", "body", "inner_armor", "boots", "necklace", "ring", "cape"]
 
 var silver: int = 2000
 var warehouse_silver: int = 0
+var martial_merit: int = 0
 var equipment: Dictionary = {
 	"weapon": "weapon_sword_wood",
 	"body": "armor_apprentice_shirt",
@@ -176,10 +221,11 @@ var equipment: Dictionary = {
 	"boots": "",
 	"necklace": "",
 	"ring": "",
+	"cape": "",
 }
 var equipment_enhance: Dictionary = {"weapon": 0, "body": 0}
 var equipment_sockets: Dictionary = {
-	"weapon": [], "body": [], "inner_armor": [], "boots": [], "necklace": [], "ring": [],
+	"weapon": [], "body": [], "inner_armor": [], "boots": [], "necklace": [], "ring": [], "cape": [],
 }
 var inventory: Array[Dictionary] = []
 var warehouse_items: Array[Dictionary] = []
@@ -193,9 +239,12 @@ var skill: Dictionary = {
 }
 var skill_2: Dictionary = {}
 var skill_3: Dictionary = {}
+var skill_4: Dictionary = {}
 var quest: Dictionary = {}
 var bounty_quest: Dictionary = {}
 var qianzhu_quest: Dictionary = {}
+var sect: Dictionary = {"joined": false, "name": "", "rank": 0, "contribution": 0}
+var daily_practice: Dictionary = {"state": "not_started", "kills": 0, "target_kills": 5}
 var location: Dictionary = {"map_id": "xuanbo_world", "position": [0.0, 0.0, 12.0], "yaw": 0.0}
 var total_kills: int = 0
 
@@ -241,9 +290,10 @@ static func create_new(character_identity: Dictionary) -> Dictionary:
 		"boots": "",
 		"necklace": "",
 		"ring": "",
+		"cape": "",
 	}
 	pc.equipment_sockets = {
-		"weapon": [], "body": [], "inner_armor": [], "boots": [], "necklace": [], "ring": [],
+		"weapon": [], "body": [], "inner_armor": [], "boots": [], "necklace": [], "ring": [], "cape": [],
 	}
 	var eff := pc.effective_stats()
 	pc.hp = eff["max_hp"]
@@ -273,6 +323,8 @@ static func create_new(character_identity: Dictionary) -> Dictionary:
 	pc.quest = _default_quest()
 	pc.bounty_quest = _default_bounty_quest()
 	pc.qianzhu_quest = _default_qianzhu_quest()
+	pc.sect = {"joined": false, "name": "", "rank": 0, "contribution": 0}
+	pc.daily_practice = {"state": "not_started", "kills": 0, "target_kills": 5}
 	pc.location = {"map_id": "xuanbo_world", "position": [0.0, 0.0, 12.0], "yaw": 0.0}
 	return {"ok": true, "character": pc}
 
@@ -333,7 +385,7 @@ static func from_profile_record(record: Variant) -> Dictionary:
 	pc.identity = checked["identity"].duplicate(true)
 	pc.class_name_cn = str(state.get("class_name_cn", "剑客"))
 	pc.level = maxi(1, int(state.get("level", 1)))
-	pc.rank = clampi(int(state.get("rank", 0)), 0, 2)
+	pc.rank = clampi(int(state.get("rank", 0)), 0, 4)
 	var saved_route: String = str(state.get("route", "unselected"))
 	pc.route = saved_route if saved_route in ["unselected", "lawful", "evil"] else "unselected"
 	pc.xp = maxi(0, int(state.get("xp", 0)))
@@ -377,6 +429,7 @@ static func from_profile_record(record: Variant) -> Dictionary:
 		}
 	pc.silver = maxi(0, int(state.get("silver", 2000)))
 	pc.warehouse_silver = maxi(0, int(state.get("warehouse_silver", 0)))
+	pc.martial_merit = maxi(0, int(state.get("martial_merit", 0)))
 	pc.inventory = []
 	var saved_inv: Variant = state.get("inventory", [])
 	if saved_inv is Array:
@@ -408,6 +461,9 @@ static func from_profile_record(record: Variant) -> Dictionary:
 	var saved_skill_3: Variant = state.get("skill_3", {})
 	if saved_skill_3 is Dictionary:
 		pc.skill_3 = saved_skill_3.duplicate(true)
+	var saved_skill_4: Variant = state.get("skill_4", {})
+	if saved_skill_4 is Dictionary:
+		pc.skill_4 = saved_skill_4.duplicate(true)
 	var saved_quest: Variant = state.get("quest", {})
 	if saved_quest is Dictionary and not saved_quest.is_empty():
 		pc.quest = saved_quest.duplicate(true)
@@ -423,6 +479,21 @@ static func from_profile_record(record: Variant) -> Dictionary:
 		pc.qianzhu_quest = saved_qianzhu.duplicate(true)
 	else:
 		pc.qianzhu_quest = _default_qianzhu_quest()
+	var saved_sect: Variant = state.get("sect", {})
+	if saved_sect is Dictionary and not saved_sect.is_empty():
+		pc.sect = {
+			"joined": bool(saved_sect.get("joined", false)),
+			"name": str(saved_sect.get("name", "")),
+			"rank": maxi(0, int(saved_sect.get("rank", 0))),
+			"contribution": maxi(0, int(saved_sect.get("contribution", 0))),
+		}
+	var saved_daily: Variant = state.get("daily_practice", {})
+	if saved_daily is Dictionary and not saved_daily.is_empty():
+		pc.daily_practice = {
+			"state": str(saved_daily.get("state", "not_started")),
+			"kills": maxi(0, int(saved_daily.get("kills", 0))),
+			"target_kills": maxi(1, int(saved_daily.get("target_kills", 5))),
+		}
 	var saved_loc: Variant = state.get("location", {})
 	if saved_loc is Dictionary and saved_loc.get("position") is Array and saved_loc["position"].size() == 3:
 		pc.location = {
@@ -461,6 +532,7 @@ func to_profile_record() -> Dictionary:
 			"sp": sp,
 			"silver": silver,
 			"warehouse_silver": warehouse_silver,
+			"martial_merit": martial_merit,
 			"equipment": equipment.duplicate(true),
 			"equipment_enhance": equipment_enhance.duplicate(true),
 			"equipment_sockets": equipment_sockets.duplicate(true),
@@ -469,9 +541,12 @@ func to_profile_record() -> Dictionary:
 			"skill": skill.duplicate(true),
 			"skill_2": skill_2.duplicate(true),
 			"skill_3": skill_3.duplicate(true),
+			"skill_4": skill_4.duplicate(true),
 			"quest": quest.duplicate(true),
 			"bounty_quest": bounty_quest.duplicate(true),
 			"qianzhu_quest": qianzhu_quest.duplicate(true),
+			"sect": sect.duplicate(true),
+			"daily_practice": daily_practice.duplicate(true),
 			"location": location.duplicate(true),
 			"total_kills": total_kills,
 		},
@@ -684,6 +759,7 @@ func record_monster_kill(monster_name: String = "") -> Dictionary:
 	var main_done := false
 	var bounty_done := false
 	var qianzhu_done := false
+	var daily_done := false
 	if quest.get("status") == "in_progress":
 		quest["kills"] = mini(int(quest["target_kills"]), int(quest["kills"]) + 1)
 		if int(quest["kills"]) >= int(quest["target_kills"]):
@@ -699,7 +775,17 @@ func record_monster_kill(monster_name: String = "") -> Dictionary:
 		if int(qianzhu_quest["kills"]) >= int(qianzhu_quest["target_kills"]):
 			qianzhu_quest["status"] = "completed"
 			qianzhu_done = true
-	return {"quest_completed": main_done, "bounty_completed": bounty_done, "qianzhu_completed": qianzhu_done}
+	if daily_practice.get("state") == "in_progress":
+		daily_practice["kills"] = mini(int(daily_practice["target_kills"]), int(daily_practice["kills"]) + 1)
+		if int(daily_practice["kills"]) >= int(daily_practice["target_kills"]):
+			daily_practice["state"] = "completed"
+			daily_done = true
+	return {
+		"quest_completed": main_done,
+		"bounty_completed": bounty_done,
+		"qianzhu_completed": qianzhu_done,
+		"daily_completed": daily_done,
+	}
 
 
 func accept_qianzhu_quest() -> Dictionary:
@@ -968,3 +1054,158 @@ func advance_rank_2(chosen_route: String) -> Dictionary:
 	hp = eff["max_hp"]
 	mp = eff["max_mp"]
 	return {"ok": true, "route": route, "skill_name": skill_3["name"]}
+
+
+func advance_rank_3() -> Dictionary:
+	if rank >= 3:
+		return {"ok": false, "error": "已完成三转晋级。"}
+	if rank < 2 or not route in ["lawful", "evil"]:
+		return {"ok": false, "error": "需先完成二转并选择正邪路线。"}
+	if level < 4 or total_kills < 6:
+		return {"ok": false, "error": "三转条件：达到 Lv.4 且累计击败 6 只妖兽。"}
+	rank = 3
+	qigong_points += 3
+	base_stats["max_hp"] = int(base_stats["max_hp"]) + 50
+	base_stats["attack"] = int(base_stats["attack"]) + 12
+	base_stats["defense"] = int(base_stats["defense"]) + 10
+	add_item("cape_xuanming", 1)
+	if route == "lawful":
+		skill_4 = {
+			"id": "adv03_lawful_sword",
+			"name": "天外飞仙·正",
+			"mp_cost": 42,
+			"cooldown": 9.0,
+			"damage_multiplier": 4.2,
+			"range": 5.2,
+			"aoe_radius": 4.2,
+			"heal_hp": 80,
+		}
+	else:
+		skill_4 = {
+			"id": "adv03_evil_sword",
+			"name": "灭世魔狱·邪",
+			"mp_cost": 42,
+			"cooldown": 9.0,
+			"damage_multiplier": 4.8,
+			"range": 5.2,
+			"aoe_radius": 4.2,
+			"heal_hp": 0,
+		}
+	var eff := effective_stats()
+	hp = eff["max_hp"]
+	mp = eff["max_mp"]
+	return {"ok": true, "skill_name": skill_4["name"], "reward_cape": "玄冥披风"}
+
+
+func merit_title() -> String:
+	if martial_merit >= 600:
+		return "一代宗师"
+	if martial_merit >= 300:
+		return "武林名宿"
+	if martial_merit >= 100:
+		return "江湖新秀"
+	return "初出茅庐"
+
+
+func grant_merit(amount: int) -> int:
+	if amount > 0:
+		martial_merit += amount
+	return martial_merit
+
+
+func advance_rank_4() -> Dictionary:
+	if rank >= 4:
+		return {"ok": false, "error": "已完成四转升天晋级。"}
+	if rank < 3:
+		return {"ok": false, "error": "需先完成三转晋级。"}
+	if level < 5 or martial_merit < 100:
+		return {"ok": false, "error": "四转条件：达到 Lv.5 且武勋值达到 100（击败高阶妖兽或首领获取）。"}
+	rank = 4
+	qigong_points += 4
+	base_stats["max_hp"] = int(base_stats["max_hp"]) + 80
+	base_stats["attack"] = int(base_stats["attack"]) + 18
+	base_stats["defense"] = int(base_stats["defense"]) + 15
+	if route == "lawful":
+		skill_4 = {
+			"id": "ascended_lawful_sword",
+			"name": "九天玄剑·升天",
+			"mp_cost": 45,
+			"cooldown": 7.5,
+			"damage_multiplier": 5.5,
+			"range": 5.8,
+			"aoe_radius": 4.8,
+			"heal_hp": 120,
+		}
+	else:
+		skill_4 = {
+			"id": "ascended_evil_sword",
+			"name": "血魔灭世·升天",
+			"mp_cost": 45,
+			"cooldown": 7.5,
+			"damage_multiplier": 6.2,
+			"range": 5.8,
+			"aoe_radius": 4.8,
+			"heal_hp": 0,
+		}
+	var eff := effective_stats()
+	hp = eff["max_hp"]
+	mp = eff["max_mp"]
+	return {"ok": true, "skill_name": skill_4["name"], "title": merit_title()}
+
+
+func join_or_create_sect(sect_name: String) -> Dictionary:
+	if bool(sect.get("joined", false)):
+		return {"ok": false, "error": "已加入门派 [%s]。" % str(sect.get("name", ""))}
+	var trimmed := sect_name.strip_edges()
+	if trimmed.length() < 2 or trimmed.length() > 10:
+		return {"ok": false, "error": "门派名称需为 2～10 个字符。"}
+	sect = {
+		"joined": true,
+		"name": trimmed,
+		"rank": 1,
+		"contribution": 50,
+	}
+	return {"ok": true, "name": trimmed}
+
+
+func accept_daily_practice() -> Dictionary:
+	if not bool(sect.get("joined", false)):
+		return {"ok": false, "error": "需先加入门派才能接取门派修行。"}
+	if daily_practice.get("state") != "not_started":
+		return {"ok": false, "error": "当前修行已在进行或待交付。"}
+	daily_practice["state"] = "in_progress"
+	daily_practice["kills"] = 0
+	return {"ok": true}
+
+
+func turn_in_daily_practice() -> Dictionary:
+	if daily_practice.get("state") != "completed":
+		return {"ok": false, "error": "每日修行尚未达成 5 次击杀目标。"}
+	daily_practice["state"] = "not_started"
+	daily_practice["kills"] = 0
+	sect["contribution"] = int(sect.get("contribution", 0)) + 100
+	if int(sect["contribution"]) >= 200:
+		sect["rank"] = 2
+	silver += 250
+	var lv_res := grant_xp(200)
+	return {"ok": true, "contribution": 100, "xp": 200, "silver": 250, "leveled_up": lv_res["leveled_up"]}
+
+
+func redeem_sect_reward(item_id: String) -> Dictionary:
+	if not bool(sect.get("joined", false)):
+		return {"ok": false, "error": "需先加入门派。"}
+	var prices := {
+		"material_enhance_stone": 40,
+		"stone_diamond": 60,
+		"stone_cold_jade": 60,
+		"armor_xuanming_robe": 180,
+	}
+	if not prices.has(item_id):
+		return {"ok": false, "error": "门派宝库没有此物品。"}
+	var cost: int = prices[item_id]
+	var cur := int(sect.get("contribution", 0))
+	if cur < cost:
+		return {"ok": false, "error": "门派贡献不足（需要 %d 点）。" % cost}
+	sect["contribution"] = cur - cost
+	add_item(item_id, 1)
+	return {"ok": true, "item_name": str(ITEM_CATALOG[item_id]["name"]), "cost": cost}
