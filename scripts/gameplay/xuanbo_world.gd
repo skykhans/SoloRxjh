@@ -63,6 +63,8 @@ var _skill_cooldowns: Dictionary:
 const BOW_ATTACK := {"range": 18.0, "projectile_speed_mm_per_second": 16000, "projectile_radius_mm": 100,
 	"windup_steps": 18, "hit_offsets_in_active_steps": [0], "recovery_steps": 23, "handler": "normal_bow"}
 enum DamageKind { DIRECT, SECONDARY_ARROW, BLEED }
+const CombatRules := preload("res://scripts/gameplay/combat_rules.gd")
+var _combat := CombatRules.new()
 var _cast := {}
 var _projectiles: Array[Dictionary] = []
 var _action_anim_timer: float = 0.0
@@ -466,7 +468,7 @@ func _perform_normal_attack() -> void:
 			return
 	var target_idx := _resolve_attack_target(atk_range)
 	var secondary := -1
-	if target_idx >= 0 and (cid == "archer" or effect.has("normal_extra_mana")):
+	if target_idx >= 0:
 		if not _clear_path(_player.global_position, _monsters[target_idx].body.global_position):
 			_ui.show_toast("目标被遮挡。")
 			return
@@ -485,20 +487,29 @@ func _perform_normal_attack() -> void:
 		_ui.show_toast("附近没有可攻击的野怪。")
 		return
 	var eff := _pc.effective_stats()
-	var is_crit := randf() < 0.15
-	var attack := randi_range(eff.attack_low, eff.attack_high)
-	var dmg := roundi((attack + effect.get("normal_flat_power", 0)) * (1.5 if is_crit else 1.0))
 	if cid == "archer":
-		var arrows := [_bow_shot(target_idx, dmg, is_crit, false, atk_range)]
+		var arrows := [_bow_shot(target_idx, eff, false, atk_range, 10000)]
 		if secondary >= 0:
-			arrows.append(_bow_shot(secondary, roundi(attack * effect.secondary_attack_multiplier_bp / 10000.0), false, true, atk_range))
+			arrows.append(_bow_shot(secondary, eff, true, atk_range, effect.secondary_attack_multiplier_bp))
 		var steps: int = BOW_ATTACK.windup_steps + 1 + BOW_ATTACK.recovery_steps
 		_cast = {"action": BOW_ATTACK, "arrows": arrows, "tick": 0, "steps": steps}
 		_attack_cd = steps / 60.0
 		_action_anim_timer = _attack_cd
 		_face_direction(arrows[0].direction)
 		return
-	_apply_damage_to_monster(target_idx, dmg, false, "", is_crit)
+	if _player_hit(target_idx, eff.accuracy, "普攻"):
+		var hit := _combat.strike(eff, effect.get("normal_flat_power", 0), 10000)
+		_apply_damage_to_monster(target_idx, hit.damage, false, "", hit.critical)
+
+
+func _player_hit(idx: int, accuracy: int, label: String) -> bool:
+	var target := _monsters[idx]
+	if _pc.hp <= 0 or target.hp <= 0 or _player.global_position.z >= SAFE_ZONE_Z or target.body.global_position.z >= SAFE_ZONE_Z:
+		return false
+	if _combat.hits(accuracy, target.evasion):
+		return true
+	_ui.add_log("%s未命中 %s。" % [label, target.name])
+	return false
 
 
 func _secondary_bow_target(primary: int, reach: float) -> int:
@@ -516,11 +527,11 @@ func _secondary_bow_target(primary: int, reach: float) -> int:
 	return nearest
 
 
-func _bow_shot(target: int, damage: int, crit: bool, secondary: bool, reach: float) -> Dictionary:
+func _bow_shot(target: int, stats: Dictionary, secondary: bool, reach: float, multiplier_bp: int) -> Dictionary:
 	var origin := _player.global_position
 	return {"action": BOW_ATTACK, "origin": origin, "distance": 0.0, "range": reach,
 		"direction": origin.direction_to(_monsters[target].body.global_position), "primary": target,
-		"damage": damage, "crit": crit, "secondary": secondary}
+		"stats": stats, "multiplier_bp": multiplier_bp, "secondary": secondary}
 
 
 func _skill_cooldown(sk: Dictionary) -> float:
@@ -550,7 +561,7 @@ func _perform_skill(sk: Dictionary) -> void:
 		_start_martial(sk)
 		return
 	var target_idx := _resolve_attack_target(sk.range)
-	if target_idx == -1:
+	if target_idx == -1 or not _clear_path(_player.global_position, _monsters[target_idx].body.global_position):
 		_ui.show_toast("施展距离内没有目标野怪。")
 		return
 	_pc.mp -= sk.mp_cost
@@ -571,20 +582,19 @@ func _perform_skill(sk: Dictionary) -> void:
 		_play_sfx("heal")
 	elif tier == 0 and _pc.identity.class_id == "musician":
 		_pc.mp = mini(eff.max_mp, _pc.mp + 15)
-	var dmg := roundi(float(eff.attack) * sk.damage_multiplier)
-	var is_crit := tier >= 2
+	var multiplier_bp := roundi(sk.damage_multiplier * 10000)
 	if tier < 2:
-		var chance := (0.2 if tier == 0 else 0.15) + float(sk.get("crit_bonus", 0.0)) + _pc.qigong_crit_bonus()
-		is_crit = randf() < chance
-		if is_crit:
-			dmg = roundi(dmg * (1.4 if tier == 0 else 1.35))
+		sk = sk.duplicate()
+		sk.crit_bonus_bp = roundi((sk.get("crit_bonus", 0.0) + _pc.qigong_crit_bonus()) * 10000)
 	var radius := float(sk.get("aoe_radius", 0.0))
-	if radius == 0.0:
-		_apply_damage_to_monster(target_idx, dmg, true, sk.name, is_crit)
-		return
 	for idx in _monsters.size():
-		if _monsters[idx].hp > 0 and _monsters[idx].body.global_position.distance_to(center) <= radius:
-			_apply_damage_to_monster(idx, dmg, true, sk.name, is_crit)
+		if idx != target_idx:
+			var pos: Vector3 = _monsters[idx].body.global_position
+			if radius == 0 or _monsters[idx].hp <= 0 or pos.distance_to(center) > radius or not _clear_path(center, pos):
+				continue
+		if _player_hit(idx, eff.accuracy, sk.name):
+			var hit := _combat.strike(eff, 0, multiplier_bp, sk)
+			_apply_damage_to_monster(idx, hit.damage, true, sk.name, hit.critical)
 
 
 func _start_martial(sk: Dictionary) -> void:
@@ -633,16 +643,13 @@ func _start_martial(sk: Dictionary) -> void:
 	_attack_cd = maxf(_attack_cd, duration)
 	_action_anim_timer = duration
 	_cast = {"sk": sk, "action": action, "tick": 0, "steps": steps, "primary": primary, "origin": _player.global_position,
-		"direction": direction, "distance": 0.0, "range": sk.range}
+		"direction": direction, "distance": 0.0, "range": sk.range, "stats": eff}
 	if definition.has("dependency"):
 		_cast.fracture_bp = 500 + 100 * _pc.trained_phases[definition.dependency]
 	elif sk.has("damage_multiplier"):
-		_cast.damage = roundi((randi_range(eff.attack_low, eff.attack_high) + sk.power) * sk.damage_multiplier)
 		_cast.secondary_bp = action.base_secondary_damage_bp
 		if sk.targets > 1 and _cast.secondary_bp == 5000:
 			_cast.secondary_bp = mini(8000, 5000 + 150 * sk.get("spear_bonus", 0))
-	elif sk.recovery:
-		_cast.damage = 0
 	_play_sfx("windup")
 	_play_action_animation(&"Skill", &"Attack")
 
@@ -715,7 +722,10 @@ func _step_projectile(shot: Dictionary) -> bool:
 	if hit >= 0:
 		if shot.has("secondary"):
 			var kind := DamageKind.SECONDARY_ARROW if shot.secondary else DamageKind.DIRECT
-			_apply_damage_to_monster(hit, shot.damage, false, "副箭" if shot.secondary else "普攻", shot.crit, kind)
+			var label := "副箭" if shot.secondary else "普攻"
+			if _player_hit(hit, shot.stats.accuracy, label):
+				var result := _combat.strike(shot.stats, 0, shot.multiplier_bp, {}, 10000, not shot.secondary)
+				_apply_damage_to_monster(hit, result.damage, false, label, result.critical, kind)
 		else:
 			_hit_martial(shot, hit, _monsters[hit].body.global_position, true)
 	return hit >= 0 or shot.distance >= shot.range
@@ -752,14 +762,13 @@ func _hit_martial(cast: Dictionary, primary: int, origin: Vector3, projectile: b
 	candidates.push_front(primary)
 	_spawn_sword_aura(_monsters[primary].body.global_position, 2)
 	for i in mini(sk.targets, candidates.size()):
+		if not _player_hit(candidates[i], cast.stats.accuracy, sk.name):
+			continue
 		if cast.has("fracture_bp"):
 			_apply_fracture(_monsters[candidates[i]], sk, cast.fracture_bp)
 			continue
-		var dmg: int = cast.damage if i == 0 else roundi(cast.damage * cast.secondary_bp / 10000.0)
-		var critical: bool = sk.get("critical_grade", 0) > 0 and randi_range(0, 9999) < 500 + 100 * sk.critical_grade
-		if critical:
-			dmg = dmg * (15000 + 50 * sk.mei_critical) / 10000
-		_apply_damage_to_monster(candidates[i], dmg, true, sk.name, critical)
+		var hit := _combat.strike(cast.stats, sk.power, action.attack_multiplier_per_hit_bp, sk, 10000 if i == 0 else cast.secondary_bp)
+		_apply_damage_to_monster(candidates[i], hit.damage, true, sk.name, hit.critical)
 
 
 func _apply_fracture(m: Dictionary, sk: Dictionary, bp: int) -> void:
@@ -900,6 +909,8 @@ func _on_assign_skill(slot: int, skill_id: String) -> void:
 
 
 func _resolve_attack_target(max_range: float) -> int:
+	if _player.global_position.z >= SAFE_ZONE_Z:
+		return -1
 	if _selected_monster_index >= 0 and _selected_monster_index < _monsters.size():
 		var m := _monsters[_selected_monster_index]
 		if m["hp"] > 0 and _player.global_position.distance_to(m["body"].global_position) <= max_range:
@@ -939,11 +950,12 @@ func _apply_damage_to_monster(
 	if kind == DamageKind.DIRECT:
 		_face_direction((m_body.global_position - _player.global_position).normalized())
 		_flash_weapon_edge()
-	if m.has("defense") and kind != DamageKind.BLEED:
-		damage = damage * 100 / (100 + _fractured_stat(m, m.defense))
+	if kind != DamageKind.BLEED:
+		damage = CombatRules.mitigate(damage, _fractured_stat(m, m.defense))
+	damage = mini(damage, m.hp)
 	_animate_monster_hit(m)
 	_play_sfx("hit")
-	m["hp"] = maxi(0, int(m["hp"]) - damage)
+	m.hp -= damage
 	m["aggro"] = true
 	_pc.record_damage_dealt(damage)
 	_spawn_damage_number(m_body.global_position + Vector3(0.0, 2.3, 0.0), damage, is_crit)
@@ -953,7 +965,7 @@ func _apply_damage_to_monster(
 	if m["hp"] <= 0:
 		_on_monster_killed(m)
 	elif (
-		kind == DamageKind.DIRECT and bool(_pc.spirit_pet.get("unlocked", false))
+		damage > 0 and kind == DamageKind.DIRECT and bool(_pc.spirit_pet.get("unlocked", false))
 		and bool(_pc.spirit_pet.get("active", false))
 		and _pet_assist_cd <= 0.0
 		and not custom_skill_name.begins_with("灵兽")
@@ -1132,25 +1144,34 @@ func _update_monsters(delta: float) -> void:
 				m["visual"].rotation.y = atan2(dir.x, dir.z)
 
 
-func _monster_attack_player(m: Dictionary) -> void:
-	var eff := _pc.effective_stats()
-	var raw_dmg := maxi(2, _fractured_stat(m, m.attack) - int(eff["defense"]) / 3)
-	_take_monster_hit(m, raw_dmg, eff, "攻击")
-
-
-func _take_monster_hit(m: Dictionary, raw_dmg: int, eff: Dictionary, action: String) -> void:
-	if _dodge_timer > 0.0:
+func _monster_attack_player(m: Dictionary, skill_bp: int = 0) -> void:
+	if _dodge_timer > 0.0 or _pc.hp <= 0 or m.hp <= 0 or _player.global_position.z >= SAFE_ZONE_Z:
 		return
+	if not _clear_path(m.body.global_position, _player.global_position):
+		return
+	var action := "蓄力重击" if skill_bp > 0 else "攻击"
 	var effect := _pc.active_ascension_effect()
-	if effect.has("block_chance_bp") and randi_range(0, 9999) < effect.block_chance_bp:
+	if effect.has("block_chance_bp") and _combat.succeeds(effect.block_chance_bp):
 		_ui.add_log("追魂破灭格挡了 %s 的%s。" % [m.name, action])
 		return
+	var eff := _pc.effective_stats()
+	if not _combat.hits(m.accuracy, eff.evasion):
+		_ui.add_log("%s 的%s未命中。" % [m.name, action])
+		return
+	var attack := _fractured_stat(m, m.attack)
+	if m.has("attack_min"):
+		var low := _fractured_stat(m, m.attack_min)
+		if low < attack:
+			attack = _combat.draw.call(low, attack)
+	if skill_bp > 0:
+		attack = attack * skill_bp / 10000
+	var damage := CombatRules.mitigate(attack, eff.defense, eff.gangqi if skill_bp > 0 else 0)
 	if not _lan_manager.current.is_empty():
 		_lan_manager.action("cancel")
-	raw_dmg = _pc.absorb_damage(raw_dmg)
-	_pc.hp = maxi(0, _pc.hp - raw_dmg)
+	var loss := mini(_pc.hp, _pc.absorb_damage(damage))
+	_pc.hp -= loss
 	_play_sfx("hurt")
-	_ui.add_log("%s %s命中，受到 %d 点伤害。" % [m["name"], action, raw_dmg])
+	_ui.add_log("%s %s命中，受到 %d 点伤害。" % [m["name"], action, loss])
 	if _pc.hp <= 0:
 		_cast = {}
 		_projectiles.clear()
@@ -3033,6 +3054,9 @@ func _spawn_monster(
 		"max_hp": max_hp,
 		"attack": attack,
 		"base_attack": attack,
+		"accuracy": 5 * reward_level,
+		"evasion": 2 * reward_level,
+		"defense": 2 * reward_level,
 		"enraged": false,
 		"xp": xp,
 		"practice": PlayableCharacter.MARTIAL.practice_by_level[reward_level - 1] * reward_factor,
@@ -3053,6 +3077,9 @@ func _spawn_monster(
 	_update_monster_label(monster)
 	if PlayableCharacter.MARTIAL.rooms.has(_current_map_id):
 		monster.defense = 3 * reward_level
+		monster.attack_min = 10 + reward_level
+		monster.attack = 20 + 2 * reward_level
+		monster.base_attack = monster.attack
 	_monsters.append(monster)
 
 
@@ -3078,10 +3105,7 @@ func _update_boss_telegraph(m: Dictionary, delta: float, player_pos: Vector3) ->
 			if DisplayServer.get_name() != "headless":
 				_spawn_vfx_ring(center, Color("#ff3b30"), hit_radius, 0.35)
 			if player_pos.distance_to(center) <= hit_radius:
-				var eff := _pc.effective_stats()
-				var mult := 1.85 if enraged else 1.6
-				var boss_dmg := maxi(6, roundi(float(m["attack"]) * mult) - int(eff["defense"]) / 3)
-				_take_monster_hit(m, boss_dmg * 100 / (100 + eff.gangqi), eff, "蓄力重击")
+				_monster_attack_player(m, 18500 if enraged else 16000)
 			else:
 				_ui.show_toast("成功闪避 %s 的蓄力重击！" % m["name"], 2.2)
 		return

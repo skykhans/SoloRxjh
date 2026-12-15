@@ -106,22 +106,19 @@ func _check_buff(world: World, pc: PlayableCharacter, target: Dictionary) -> voi
 		_check(loaded.trained_phases[id] == 1, "Inactive route not reset")
 	if sk.effect.has("block_chance_bp"):
 		_check(sk.effect.block_chance_bp == 5800, "Guard chance")
+		var original := world._combat.draw
+		var rolls := [5799, 5800, 0]
+		world._combat.draw = func(_low: int, _high: int): return rolls.pop_front()
 		world._dodge_timer = 0.1
 		var hp := pc.hp
 		world._monster_attack_player(target)
-		_check(pc.hp == hp, "Dodge before guard")
+		_check(pc.hp == hp and rolls.size() == 3, "Dodge before guard")
 		world._dodge_timer = 0
-		var blocked := 0
-		for trial in 20:
-			seed(trial)
-			var expected := randi_range(0, 9999) < 5800
-			seed(trial)
-			pc.hp = hp
-			world._take_monster_hit(target, 10, pc.effective_stats(), "攻击")
-			_check(pc.hp == (hp if expected else hp - 10), "Guard damage")
-			if expected:
-				blocked += 1
-		_check(blocked > 0 and blocked < 20, "Guard roll coverage")
+		world._monster_attack_player(target)
+		_check(pc.hp == hp and rolls.size() == 2, "Guard before hit")
+		world._monster_attack_player(target)
+		_check(pc.hp == hp - target.attack * 100 / (100 + pc.effective_stats().defense) and rolls.is_empty(), "Guard damage")
+		world._combat.draw = original
 		pc.ascension_buff.remaining = 1
 		world._tick_ascension_effects()
 		_check(pc.ascension_buff.is_empty(), "Guard expiry")
@@ -143,8 +140,7 @@ func _check_buff(world: World, pc: PlayableCharacter, target: Dictionary) -> voi
 	if bow:
 		_check(world._cast.arrows.size() == 2 and other.hp == 100000, "Secondary arrow not queued")
 		var arrow: Dictionary = world._cast.arrows[0]
-		var attack := roundi(arrow.damage / (1.5 if arrow.crit else 1.0))
-		_check(attack >= stats.attack_low and attack <= stats.attack_high, "Bow attack range")
+		_check(arrow.stats == stats, "Bow attack snapshot")
 		for step in 18:
 			world._tick_martial()
 		_check(world._projectiles.is_empty(), "Arrow fired early")
@@ -152,7 +148,19 @@ func _check_buff(world: World, pc: PlayableCharacter, target: Dictionary) -> voi
 		_check(world._projectiles.size() == 2, "Arrow launch")
 		for step in 70:
 			world._tick_martial()
-		_check(other.hp == 100000 - roundi(attack * 0.95) and target.hp < 100000, "Secondary hit")
+		_check(other.hp == 100000 - stats.attack_low * 95 / 100 * 100 / 102 and target.hp == 100000 - stats.attack_low * 100 / 102, "Secondary hit")
+		var original := world._combat.draw
+		var rolls := [9999, 0, stats.attack_high]
+		world._combat.draw = func(_low: int, _high: int): return rolls.pop_front()
+		world._attack_cd = 0
+		target.hp = 100000
+		other.hp = 100000
+		world._perform_normal_attack()
+		_check(rolls.size() == 3, "Bow rolled before contact")
+		for step in 70:
+			world._tick_martial()
+		_check(rolls.is_empty() and target.hp == 100000 and other.hp == 100000 - stats.attack_high * 95 / 100 * 100 / 102, "Independent arrow hits or secondary crit")
+		world._combat.draw = original
 		other.body.global_position = home
 		world._attack_cd = 0
 		var spent := pc.mp
@@ -161,11 +169,8 @@ func _check_buff(world: World, pc: PlayableCharacter, target: Dictionary) -> voi
 		for step in 70:
 			world._tick_martial()
 	else:
-		var outcomes := []
-		for attack in range(stats.attack_low, stats.attack_high + 1):
-			var base: int = attack + sk.effect.normal_flat_power
-			outcomes.append_array([base, roundi(base * 1.5)])
-		_check(100000 - target.hp in outcomes, "Flat power")
+		var base: int = stats.attack_low + sk.effect.normal_flat_power
+		_check(100000 - target.hp == base * 100 / 102, "Flat power")
 	world._attack_cd = 0
 	world._action_anim_timer = 0
 	world._perform_skill(sk)
@@ -183,6 +188,9 @@ func _check_buff(world: World, pc: PlayableCharacter, target: Dictionary) -> voi
 
 
 func _check_wounds(world: World, target: Dictionary, sk: Dictionary) -> void:
+	var original := world._combat.draw
+	var rolls := [9999]
+	world._combat.draw = func(_low: int, _high: int): return rolls.pop_front()
 	_check(target.hp == 100000 and world._fractured_stat(target, 100) == 85, "Fracture without upfront damage")
 	for tick in 59:
 		world._tick_ascension_effects()
@@ -204,12 +212,20 @@ func _check_wounds(world: World, target: Dictionary, sk: Dictionary) -> void:
 	_check(target.hp == 100000 - 11 * sk.effect.bleed_per_tick, "New bleed inherited expired timer")
 	for tick in 510:
 		world._tick_ascension_effects()
+	_check(rolls.size() == 1, "Bleed consumed combat draw")
+	world._skill_cooldowns.clear()
+	world._perform_skill(sk)
+	for tick in 150:
+		world._tick_martial()
+	_check(rolls.is_empty() and not target.has("wounds") and not target.has("bleed_timer"), "Miss applied fracture or bleed")
+	world._combat.draw = original
 
 
 func _run() -> void:
 	var sword := _character("sword")
 	_resources(sword)
 	var world := World.new()
+	world._combat.draw = func(low: int, high: int): return 500 if high == 9999 else low
 	world._pc = _character("sword")
 	root.add_child(world)
 	await process_frame
@@ -257,7 +273,10 @@ func _run() -> void:
 				world._perform_skill(pc.skill)
 				if not _check(not world._cast.is_empty(), "Cannot cast " + row.id):
 					continue
-				var damage: int = world._cast.get("damage", 0)
+				var damage := 0
+				if pc.skill.has("damage_multiplier"):
+					damage = (pc.effective_stats().attack_low + pc.skill.power) * definition.action.attack_multiplier_per_hit_bp / 10000
+					damage = damage * 100 / (100 + target.defense)
 				for tick in 150:
 					if world._cast.is_empty() and world._projectiles.is_empty():
 						break

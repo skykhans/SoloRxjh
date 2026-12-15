@@ -1217,7 +1217,11 @@ func calculated_stats() -> Dictionary:
 	defense += grades.get("defense", 0) + joint
 	attack += 5 * jing * (100 - blood) / 100 + grades.get("mei_range_and_base_attack", 0)
 	var upper: int = attack + QIGONG.spreads.get(equipment.weapon, 0) + grades.get("attack_max", 0)
+	var rating: Dictionary = QIGONG.ratings[identity.class_id]
+	var soul: int = QIGONG.rank_soul[rank]
 	return {
+		"accuracy": rating.accuracy + (level - 1) * rating.accuracy_per_level + soul + 2 * grades.get("accuracy", 0),
+		"evasion": rating.evasion + (level - 1) * rating.evasion_per_level + soul + 2 * grades.get("evasion", 0),
 		"max_hp": max_hp,
 		"max_mp": max_mp,
 		"max_sp": max_sp,
@@ -2688,8 +2692,8 @@ func martial_with_qigong(skill_data: Dictionary) -> Dictionary:
 			bp += 100 * grades.get("group_attack_skill_power", 0)
 		sk.power = (sk.power + 2 * grades.get("flat_attack_skill_power", 0)) * (10000 + bp) / 10000
 		sk.spear_bonus = grades.get("spear_secondary_multiplier", 0)
-		sk.mei_critical = grades.get("mei_martial_critical", 0)
-		sk.critical_grade = grades.get("martial_lethal_critical", 0) + sk.mei_critical
+	sk.mei_critical = grades.get("mei_martial_critical", 0)
+	sk.critical_grade = grades.get("martial_lethal_critical", 0) + sk.mei_critical
 	return sk
 
 

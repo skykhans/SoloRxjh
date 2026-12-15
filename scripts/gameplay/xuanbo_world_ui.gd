@@ -576,7 +576,7 @@ func _render_character_panel(pc: PlayableCharacter) -> void:
 	portrait.custom_minimum_size = Vector2(144, 180)
 	summary.add_child(portrait)
 	summary.add_child(_make_label(
-		"%s  ·  %s  ·  Lv.%d\n武勋：%d（%s）\n生命：%d / %d    内力：%d / %d\n攻击：%d～%d    防御：%d    罡气：%d\n武器：%s  |  衣服：%s\n内甲：%s  |  靴子：%s\n项链：%s  |  戒指：%s\n披风：%s  |  可用气功点：%d" % [
+		"%s  ·  %s  ·  Lv.%d\n武勋：%d（%s）\n生命：%d / %d    内力：%d / %d\n攻击：%d～%d    防御：%d    罡气：%d\n命中评分：%d    回避评分：%d\n武器：%s  |  衣服：%s\n内甲：%s  |  靴子：%s\n项链：%s  |  戒指：%s\n披风：%s  |  可用气功点：%d" % [
 			pc.identity.get("name", ""),
 			pc.class_name_cn,
 			pc.level,
@@ -585,6 +585,7 @@ func _render_character_panel(pc: PlayableCharacter) -> void:
 			pc.hp, eff["max_hp"],
 			pc.mp, eff["max_mp"],
 			eff.attack_low, eff.attack_high, eff.defense, eff.gangqi,
+			eff.accuracy, eff.evasion,
 			weapon_name, body_name,
 			inner_name, boots_name,
 			neck_name, ring_name,
@@ -724,6 +725,7 @@ func _render_qigong(pc: PlayableCharacter, vendor: bool) -> void:
 	var stats := pc.effective_stats()
 	var grades := pc.active_qigong()
 	_panel_body.add_child(_make_label("气功点 %d · 银两 %d · 攻击 %d～%d · 罡气 %d" % [pc.qigong_points, pc.silver, stats.attack_low, stats.attack_high, stats.gangqi], 14, COLOR_ACCENT))
+	_panel_body.add_child(_make_label("命中评分 %d · 回避评分 %d" % [stats.accuracy, stats.evasion], 14, COLOR_MUTED))
 	if vendor:
 		_panel_body.add_child(_make_button("查看职业气功", open_panel.bind("qigong", pc)))
 	else:
@@ -770,7 +772,7 @@ func _render_qigong_reset(pc: PlayableCharacter) -> void:
 		return
 	for entry: Dictionary in quote.entries.values():
 		_panel_body.add_child(_make_label("%s · %d → 0" % [entry.name, entry.grade], 14, COLOR_TEXT))
-	var labels := {"attack_low": "攻击下限", "attack_high": "攻击上限", "defense": "防御", "max_hp": "生命上限", "max_mp": "内力上限", "gangqi": "罡气"}
+	var labels := {"attack_low": "攻击下限", "attack_high": "攻击上限", "defense": "防御", "max_hp": "生命上限", "max_mp": "内力上限", "gangqi": "罡气", "accuracy": "命中评分", "evasion": "回避评分"}
 	for key: String in labels:
 		if quote.before[key] != quote.after[key]:
 			_panel_body.add_child(_make_label("%s · %d → %d" % [labels[key], quote.before[key], quote.after[key]], 14, COLOR_MUTED))

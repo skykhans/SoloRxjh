@@ -76,6 +76,8 @@ func _run() -> void:
 			enabled += 1
 		_check(pc.qigong_points == 500 - allocated, "Pool " + cid)
 		var stats := pc.effective_stats()
+		_check(stats.accuracy == initial.accuracy + (40 if cid in ["blade", "archer", "han_feiguan"] else 0), "Accuracy " + cid)
+		_check(stats.evasion == initial.evasion + (40 if cid in ["sword", "assassin", "han_feiguan", "tan_hualing", "mei_liuzhen", "zhen_fengbai"] else 0), "Evasion " + cid)
 		_check(stats.attack == initial.attack + (100 if cid == "mei_liuzhen" else 80) and stats.gangqi == (140 if cid == "musician" else 80), "Pair formula " + cid)
 		if cid == "physician":
 			var modified := pc.martial_with_qigong({"mp_cost": 21, "heal_hp": 100, "power": 100, "targets": 1, "range": 1.0, "damage_multiplier": 1.0})
@@ -99,7 +101,7 @@ func _run() -> void:
 		_check(not pc.train_qigong("reset", "", _fail, quote).ok and pc.to_profile_record() == before, "Reset rollback")
 		_check(pc.train_qigong("reset", "", _save, quote).ok and pc.effective_stats() == initial and pc.qigong_points == 500 and pc.get_item_quantity(pc.GINSENG) == 0, "Refund " + cid)
 		_check(not pc.train_qigong("reset", "", _save, quote).ok and pc.qigong_manuals == restored.qigong_manuals, "Duplicate refund or lost books")
-	_check(count == 308 and learned == 140 and enabled == 75, "Coverage")
+	_check(count == 308 and learned == 140 and enabled == 84, "Coverage")
 	world.queue_free()
 	await process_frame
 	if failures == 0:

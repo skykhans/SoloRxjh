@@ -87,6 +87,7 @@ func _run() -> void:
 	var world := app.get("_active_scene") as Node3D
 	if not _require(world != null and world.name == "XuanboWorld", "Did not enter XuanboWorld after character creation."):
 		return
+	world.get("_combat").draw = func(low: int, high: int): return 500 if high == 9999 else low
 
 	var pc: PlayableCharacter = world.get("_pc")
 	if not _require(
@@ -293,9 +294,9 @@ func _run() -> void:
 	hp_btn.pressed.emit()
 	if not _require(pc.hp > hp_before_btn, "Clicking hotbar HP potion button did not heal."):
 		return
-	player.global_position = Vector3(0.0, 0.0, -10.0)
+	player.global_position = monsters[3].body.global_position + Vector3.BACK
 	pc.hp = 1
-	world.call("_monster_attack_player", monsters[0])
+	world.call("_monster_attack_player", monsters[3])
 	if not _require(
 		player.global_position.distance_to(Vector3(0.0, 0.0, 12.0)) < 0.05 and pc.hp > 1,
 		"Player death did not respawn at safe zone plaza with restored HP."

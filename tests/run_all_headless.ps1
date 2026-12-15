@@ -40,6 +40,7 @@ $scriptTests = @(
 	"ordinary_martial_smoke.gd",
 	"ascended_martial_smoke.gd",
 	"qigong_smoke.gd",
+	"combat_rules_smoke.gd",
 	"map_and_blacksmith_smoke.gd",
 	"config_center_smoke.gd",
 	"equipment_15tier_smoke.gd",

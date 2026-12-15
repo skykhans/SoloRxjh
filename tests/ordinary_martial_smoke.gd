@@ -60,6 +60,7 @@ func _run() -> void:
 	record.playable_state.trained_phases[id] = 2
 	_check(not PlayableCharacter.from_profile_record(record).ok, "Invalid phase accepted")
 	var world := World.new()
+	world._combat.draw = func(low: int, high: int): return 500 if high == 9999 else low
 	world._pc = sword
 	root.add_child(world)
 	await process_frame
@@ -143,7 +144,10 @@ func _run() -> void:
 				continue
 			if not _check(not world._cast.is_empty(), "Not cast " + row.id):
 				continue
-			var expected: int = world._cast.damage * definition.action.hit_offsets_in_active_steps.size()
+			var expected := 0
+			if not pc.skill.recovery:
+				var raw: int = (pc.effective_stats().attack_low + pc.skill.power) * definition.action.attack_multiplier_per_hit_bp / 10000
+				expected = raw * 100 / (100 + target.defense) * definition.action.hit_offsets_in_active_steps.size()
 			for tick in 180:
 				if world._cast.is_empty() and world._projectiles.is_empty():
 					break
@@ -169,10 +173,21 @@ func _run() -> void:
 			third.hp = 100000
 			world._skill_cooldowns.clear()
 			world._perform_skill(pc.skill)
-			var damage: int = world._cast.damage
+			var damage: int = (pc.effective_stats().attack_low + pc.skill.power) * world._cast.action.attack_multiplier_per_hit_bp / 10000
 			for tick in 60:
 				world._tick_martial()
-			_check(target.hp == 100000 - damage and secondary.hp == 100000 - roundi(damage * 0.5) and third.hp == 100000, "Spear target limit or secondary damage")
+			_check(target.hp == 100000 - damage * 100 / 102 and secondary.hp == 100000 - damage / 2 * 100 / 102 and third.hp == 100000, "Spear target limit or secondary damage")
+			var original := world._combat.draw
+			var rolls := [9999, 0, 500]
+			world._combat.draw = func(low: int, high: int): return rolls.pop_front() if high == 9999 else low
+			target.hp = 100000
+			secondary.hp = 100000
+			world._skill_cooldowns.clear()
+			world._perform_skill(pc.skill)
+			for tick in 60:
+				world._tick_martial()
+			_check(rolls.is_empty() and target.hp == 100000 and secondary.hp == 100000 - damage / 2 * 100 / 102 and third.hp == 100000, "Primary miss changed secondary multiplier or target limit")
+			world._combat.draw = original
 			secondary.body.global_position = second_home
 			third.body.global_position = third_home
 		if cid == "archer":

@@ -18,7 +18,7 @@ def build():
         for row in contract(owner)["bindings"]:
             qid = row["qigong_id"]
             assert limits[qid]["class_id"] == row["class_id"]
-            if row["profile_id"] not in {"accuracy", "evasion", "negative_status_cast_range",
+            if row["profile_id"] not in {"negative_status_cast_range",
                                           "fighter_noncombo_power", "zhen_extra_four"}:
                 effects[qid] = row["profile_id"]
     rows = {}
@@ -43,7 +43,17 @@ def build():
     assert rows.keys() == limits.keys() and len(rows) == 308 and len(books) == 140
     spreads = {r["item_id"]: r["stats"]["weapon_attack_max"] - r["stats"]["weapon_attack_min"]
                for r in contract("角色初始模板")["items"] if r.get("slot") == "weapon"}
-    return ('{\n  "weapon_spreads": ' + compact(spreads) + ',\n  "entries": {\n' +
+    growth = contract("职业基础成长")
+    ratings = {r["class_id"]: {stat: r["base"][stat] for stat in ("accuracy", "evasion")} |
+               {stat + "_per_level": r["per_level"][stat] for stat in ("accuracy", "evasion")}
+               for r in growth["classes"]}
+    assert growth["core_delta_contributions"]["soul"] == {"accuracy": 1, "evasion": 1}
+    soul = [0]
+    for rank in growth["advancement_core_increments"]:
+        assert rank["rank"] == len(soul)
+        soul.append(soul[-1] + rank["soul"])
+    return ('{\n  "weapon_spreads": ' + compact(spreads) + ',\n  "rank_soul": ' + compact(soul) +
+            ',\n  "ratings": ' + compact(ratings) + ',\n  "entries": {\n' +
             ",\n".join("    " + compact(k) + ": " + compact(v) for k, v in rows.items()) + "\n  }\n}\n")
 
 

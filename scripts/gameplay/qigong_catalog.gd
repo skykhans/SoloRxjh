@@ -6,6 +6,8 @@ const EFFECTS := {
 	"max_hp": "每级生命上限 +5",
 	"max_mana": "每级内力上限 +5",
 	"defense": "每级防御 +1",
+	"accuracy": "每级命中评分 +2",
+	"evasion": "每级回避评分 +2",
 	"defense_and_hp": "每级防御 +1、生命上限 +5",
 	"attack_min": "每级攻击下限 +1，最多提升至攻击上限",
 	"attack_max": "每级攻击上限 +1",
@@ -32,11 +34,23 @@ static var entries := {}
 static var by_class := {}
 static var manuals := {}
 static var spreads := {}
+static var ratings := {}
+static var rank_soul := []
 
 
 static func validate(data: Dictionary) -> String:
 	if not data.get("entries") is Dictionary or data.entries.size() != 308 or not data.get("weapon_spreads") is Dictionary or data.weapon_spreads.size() != 14:
 		return "气功目录不完整。"
+	if not data.get("rank_soul") is Array or data.rank_soul.size() != 13 or not data.get("ratings") is Dictionary:
+		return "命中回避成长表不完整。"
+	for bonus: Variant in data.rank_soul:
+		if not bonus is int or bonus < 0:
+			return "转职身法加成无效。"
+	for cid: String in IDENTITY.CLASS_IDS:
+		var rating: Variant = data.ratings.get(cid)
+		for field in ["accuracy", "evasion", "accuracy_per_level", "evasion_per_level"]:
+			if not rating is Dictionary or not rating.get(field) is int or rating[field] < 0:
+				return "命中回避成长无效：" + cid
 	var books := 0
 	for id: String in data.entries:
 		var row: Variant = data.entries[id]
@@ -63,6 +77,8 @@ static func prepare() -> Dictionary:
 		return result
 	entries = result.data.entries
 	spreads = result.data.weapon_spreads
+	ratings = result.data.ratings
+	rank_soul = result.data.rank_soul
 	for cid: String in IDENTITY.CLASS_IDS:
 		by_class[cid] = []
 	for id: String in entries:
